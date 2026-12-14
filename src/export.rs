@@ -177,7 +177,7 @@ pub fn export_fractal_png(
                 binding: 0,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
@@ -185,12 +185,6 @@ pub fn export_fractal_png(
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
@@ -201,7 +195,6 @@ pub fn export_fractal_png(
             },
         ],
     });
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
     let b_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &b_bgl,
@@ -212,10 +205,6 @@ pub fn export_fractal_png(
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::Sampler(&sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
                 resource: lighting_buf.as_entire_binding(),
             },
         ],
