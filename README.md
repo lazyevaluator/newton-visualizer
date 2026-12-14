@@ -13,7 +13,7 @@ A GPU-accelerated **Newton fractal** and **complex domain-coloring** explorer bu
   - Supports polynomials, rational functions, `c` (interactive complex parameter), constants (`i`/`j`, `pi`, `e`), `+ - * / ^`, implicit multiplication (`2z^3 - 3z`), and functions: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `exp`, `ln`/`log`, `sqrt`, `pow(a, b)`.
 - **Layerable Shading & Real-Time Color Controls**
   - `Smooth` base shading with stackable **Band Strength**, **Basin Glow**, and **Conv. Order** (quadratic vs. linear convergence) layers.
-  - **14 built-in palettes** plus a **Custom** 4-swatch palette editor with **Random**, **Hue**, **Vivid**, **Density**, **Offset**, and **Glow** controls.
+  - **14 built-in palettes** plus a **Custom** 4-swatch palette editor with **Random**, **Hue**, **Vivid**, **Density**, **Offset**, **Glow**, and **Bloom** (quarter-resolution Gaussian halo) controls.
 - **Domain Coloring Mode (`Domain f(z)`)**
   - Toggle between the Newton fractal and a phase/magnitude domain-coloring view of $f(z)$ itself.
 - **Root Highlighting & Lockable Orbit Inspector**

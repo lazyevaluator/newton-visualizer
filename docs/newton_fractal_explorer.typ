@@ -118,6 +118,7 @@ The interface consists of a full-screen fractal canvas overlaid with a compact t
 - *`Basin Glow` ($[0, 1]$):* Controls the intensity of the luminous boundary halo along the Julia set (@sec-palettes).
 - *`Conv. Order` ($[0, 1]$):* Overlays an empirical convergence-speed tint distinguishing linear ($p approx 1$, orange-red) from quadratic ($p approx 2$, cyan-blue) convergence (@sec-conv-order).
 - *`Glow` ($[0, 2]$):* Boosts filament highlights prior to soft tone compression (@sec-palettes).
+- *`Bloom` ($[0, 2]$):* Adds a physical optical glow halo around bright boundary filaments via post-processing Gaussian blur (@sec-bloom).
 - *`Hue` ($[-180 degree, 180 degree]$):* Rotates colors uniformly across any palette (@sec-palettes).
 - *`Vivid` ($[0, 2]$):* Scales color saturation around perceptual luminance (@sec-palettes).
 - *`Density` ($[0.1, 25]$):* Scales the iteration gradient frequency and contour-band repetition rate (@sec-palettes).
@@ -220,6 +221,16 @@ In *Domain Coloring* mode, Pass 1 evaluates $f(z_0)$ once and stores $(arg(f(z_0
 == Post-Shading $4 times$ RGSS Anti-Aliasing <sec-aa>
 
 Along chaotic Julia boundaries, adjacent pixels can converge to completely different roots, causing high-frequency salt-and-pepper aliasing. Crucially, one *cannot* linearly filter the G-buffer before coloring: averaging `root_t = 0.0` (red) and `root_t = 0.5` (cyan) would produce `0.25` (green)—a phantom root color. Pass 2 therefore loads exact uninterpolated texels via `textureLoad`, evaluates `shade_data` at 4 rotated-grid subpixel offsets $(plus.minus 0.45, plus.minus 0.15)$ and $(minus.plus 0.15, plus.minus 0.45)$, and averages the 4 final RGB colors. When neighboring subpixel offsets hit the same texel coordinate, conditional branching skips duplicate texture fetches and shading evaluations.
+
+== Post-Processing: Screen-Space Bloom <sec-bloom>
+
+In physical optics and photography, intense light sources scatter across a lens or sensor, creating a soft luminous halo that bleeds into darker surrounding regions—an effect known in computer graphics as *bloom*. On Newton fractals, dense clusters of boundary filaments and spiral hubs (especially when `Basin Glow` or `Glow` is active) naturally produce localized high-luminance ridges that benefit from a soft optical halo.
+
+Rather than performing a costly full-resolution 2D convolution, the renderer implements a fast four-stage screen-space bloom pipeline whenever `Bloom` $> 0$:
+1. *HDR Shading:* Pass 2 renders the shaded, anti-aliased image into a floating-point `Rgba16Float` buffer *before* tone compression, allowing bright boundary filaments to exceed $1.0$.
+2. *Threshold & Quarter-Resolution Downsample:* A bright-pass shader extracts excess luminance $max(c - tau, 0)$ (with threshold $tau = 0.65$) into a $1/4$-resolution `Rgba8Unorm` texture.
+3. *Separable Gaussian Blur:* Because a 2D Gaussian kernel $G(x, y) = G_1(x) G_1(y)$ factors into independent 1D horizontal and vertical convolutions, two sequential 5-tap bilinear-filtered passes ($10$ texture samples total per quarter-res pixel) achieve the spread of a wide $9 times 9$ Gaussian blur at $1/4$ scale.
+4. *Additive Composite & Tone Mapping:* The final pass adds the blurred glow back onto the sharp HDR image ($c + 2 s dot c_("bloom")$) and applies soft highlight compression $c |-> c / (1 + 0.22 c)$. When `Bloom` $= 0$, the extract and blur passes are skipped entirely.
 
 == Emulated Multi-Limb Precision (`df64` and `qf96`) <sec-precision>
 
