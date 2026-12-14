@@ -21,7 +21,7 @@ pub struct FractalUniforms {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct LightingUniforms {
-    /// (palette_id, aa_enabled, _pad0, _pad1)
+    /// (palette_id, aa_enabled, domain_coloring, _pad1)
     pub mode: [u32; 4],
     /// (glow, hue_shift, vivid, density)
     pub color_params: [f32; 4],
@@ -235,6 +235,22 @@ fn shade_sample(uv: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     let root_t = data.x;
     let iter_norm = data.y;
     let conv_order = data.z;
+
+    if (lu.mode.z == 1u) {
+        // Domain Coloring f(z): data = (phase_t, log2|f(z)|, mag_shade, 2.0)
+        let color_t = fract(root_t + offset);
+        var base = base_palette_color(color_t, palette_id);
+        if (abs(hue_shift) > 1e-4) {
+            base = clamp(shift_hue(base, hue_shift), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+        let ring = 1.0 - (0.35 + 0.55 * band_strength) * (1.0 - fract(iter_norm * density));
+        let mag_shade = 0.22 + 0.78 * conv_order;
+        var color = base * ring * mag_shade;
+        let luma = dot(color, vec3<f32>(0.299, 0.587, 0.114));
+        color = max(mix(vec3<f32>(luma), color, vivid), vec3<f32>(0.0));
+        let boosted = color * (1.0 + 0.25 * glow);
+        return boosted / (vec3<f32>(1.0) + 0.20 * boosted);
+    }
 
     if (iter_norm < 0.0) {
         return vec3<f32>(0.04, 0.04, 0.06);

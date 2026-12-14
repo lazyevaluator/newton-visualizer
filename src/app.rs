@@ -66,6 +66,7 @@ pub struct NewtonFractalApp {
     param_c_re: f32,
     param_c_im: f32,
     palette_id: u32,
+    domain_coloring: bool,
     band_strength: f32,
     basin_glow: f32,
     conv_order_mix: f32,
@@ -125,6 +126,7 @@ impl NewtonFractalApp {
             param_c_re: 1.0,
             param_c_im: 0.0,
             palette_id: 0,
+            domain_coloring: false,
             band_strength: 0.0,
             basin_glow: 0.0,
             conv_order_mix: 0.0,
@@ -279,7 +281,7 @@ impl eframe::App for NewtonFractalApp {
                     params_u: [
                         self.max_iterations,
                         0,
-                        0,
+                        u32::from(self.domain_coloring),
                         u32::from(use_df64),
                     ],
                     params_f: [
@@ -295,7 +297,7 @@ impl eframe::App for NewtonFractalApp {
                     mode: [
                         self.palette_id,
                         u32::from(self.aa_enabled && !is_interacting),
-                        0,
+                        u32::from(self.domain_coloring),
                         0,
                     ],
                     color_params: [
@@ -386,6 +388,12 @@ impl eframe::App for NewtonFractalApp {
                         ui.toggle_value(&mut self.show_convergence, "Convergence");
                         ui.toggle_value(&mut self.show_resolution, "Resolution");
                         ui.separator();
+                        if ui
+                            .toggle_value(&mut self.domain_coloring, "Domain f(z)")
+                            .changed()
+                        {
+                            self.mark_interaction();
+                        }
                         if ui.button(" + ").on_hover_text("Zoom in").clicked() {
                             self.camera
                                 .zoom_at(ctx.content_rect().center(), ctx.content_rect(), 0.6);
@@ -558,6 +566,12 @@ impl eframe::App for NewtonFractalApp {
                 }
 
                 ui.add_space(4.0);
+                if ui
+                    .checkbox(&mut self.domain_coloring, "Domain Coloring f(z)")
+                    .changed()
+                {
+                    self.mark_interaction();
+                }
                 ui.checkbox(&mut self.show_roots, "Highlight finite roots");
                 match &self.finite_roots {
                     Some(roots) => {

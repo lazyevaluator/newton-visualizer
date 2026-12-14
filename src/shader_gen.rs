@@ -648,13 +648,28 @@ fn is_bad_f32(x: f32) -> bool {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let max_iter = u.params_u.x;
-    let shading_mode = u.params_u.z;
+    let domain_mode = u.params_u.z == 1u;
     let use_df64 = u.params_u.w == 1u;
 
     let aspect = u.view.z;
     let damp = vec2<f32>(u.view.w, u.extra_c.z);
     let tol = u.params_f.x;
     let tol2 = tol * tol;
+
+    if (domain_mode) {
+        let half_h = u.view.x;
+        let offset = vec2<f32>(in.uv.x * aspect * half_h, in.uv.y * half_h);
+        let z0 = vec2<f32>(u.center.x, u.center.z) + offset;
+        let fz = eval_f_df(z0).v;
+        if (is_bad_f32(fz.x) || is_bad_f32(fz.y)) {
+            return vec4<f32>(0.0, 0.0, 1.0, 2.0);
+        }
+        let mag = length(fz);
+        let phase_t = fract(atan2(fz.y, fz.x) / 6.2831853);
+        let log_mag = log2(max(mag, 1e-20));
+        let mag_shade = 1.0 - exp(-0.55 * mag);
+        return vec4<f32>(phase_t, log_mag, mag_shade, 2.0);
+    }
 
     var converged = false;
     var smooth_iter = 0.0;
@@ -797,5 +812,6 @@ mod tests {
         assert!(wgsl.contains("dc_pow_i("));
         assert!(wgsl.contains("orbit_phase"));
         assert!(wgsl.contains("conv_order"));
+        assert!(wgsl.contains("domain_mode"));
     }
 }
