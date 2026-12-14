@@ -1,5 +1,7 @@
 # Newton Fractal Explorer
 
+**[Launch Live Web App](https://lazyevaluator.github.io/newton-visualizer/)**
+
 A GPU-accelerated **Newton fractal** and **complex domain-coloring** explorer built with **Rust**, **`egui` (`eframe`)**, and **`wgpu`**.
 
 ## Features
