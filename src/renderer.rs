@@ -12,7 +12,7 @@ pub struct FractalUniforms {
     pub view: [f32; 4],
     /// (max_iter, palette_id, shading_mode, precision_mode)
     pub params_u: [u32; 4],
-    /// (tolerance, width, height, _pad)
+    /// (tolerance, width, height, glow)
     pub params_f: [f32; 4],
 }
 
@@ -409,5 +409,15 @@ impl egui_wgpu::CallbackTrait for FractalPaintCallback {
         render_pass.set_pipeline(&res.blit_pipeline);
         render_pass.set_bind_group(0, bind_group, &[]);
         render_pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uniforms_match_wgsl_64_byte_layout() {
+        assert_eq!(std::mem::size_of::<FractalUniforms>(), 64);
     }
 }

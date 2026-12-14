@@ -164,7 +164,7 @@ struct Uniforms {
     view: vec4<f32>,
     // (max_iter, palette_id, shading_mode, precision_mode)
     params_u: vec4<u32>,
-    // (tolerance, width, height, _pad)
+    // (tolerance, width, height, glow)
     params_f: vec4<f32>,
 };
 
@@ -566,17 +566,23 @@ fn cosine_palette(t: f32, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>
     return a + b * cos(6.2831853 * (c * t + d));
 }
 
-fn palette_color(root_t: f32, iter_norm: f32, palette_id: u32, shading_mode: u32) -> vec3<f32> {
+fn palette_color(
+    root_t: f32,
+    iter_norm: f32,
+    palette_id: u32,
+    shading_mode: u32,
+    glow: f32,
+) -> vec3<f32> {
     var base = vec3<f32>(0.0);
     if (palette_id == 0u) {
         // Classic Root-Hue HSV
-        base = hsv_to_rgb(root_t, 0.78, 0.96);
+        base = hsv_to_rgb(root_t, 0.85, 1.0);
     } else if (palette_id == 1u) {
         // Ocean / Teal-Gold
         base = cosine_palette(
             root_t,
-            vec3<f32>(0.45, 0.55, 0.65),
-            vec3<f32>(0.40, 0.35, 0.30),
+            vec3<f32>(0.45, 0.58, 0.70),
+            vec3<f32>(0.42, 0.38, 0.30),
             vec3<f32>(1.0, 1.0, 1.0),
             vec3<f32>(0.15, 0.35, 0.55)
         );
@@ -584,7 +590,7 @@ fn palette_color(root_t: f32, iter_norm: f32, palette_id: u32, shading_mode: u32
         // Cyberpunk / Neon
         base = cosine_palette(
             root_t,
-            vec3<f32>(0.50, 0.42, 0.58),
+            vec3<f32>(0.52, 0.44, 0.62),
             vec3<f32>(0.50, 0.48, 0.42),
             vec3<f32>(1.0, 1.0, 1.0),
             vec3<f32>(0.80, 0.10, 0.45)
@@ -593,33 +599,40 @@ fn palette_color(root_t: f32, iter_norm: f32, palette_id: u32, shading_mode: u32
         // Solar / Fire
         base = cosine_palette(
             root_t,
-            vec3<f32>(0.58, 0.38, 0.25),
-            vec3<f32>(0.42, 0.38, 0.25),
+            vec3<f32>(0.62, 0.40, 0.25),
+            vec3<f32>(0.42, 0.40, 0.28),
             vec3<f32>(1.0, 1.0, 1.0),
             vec3<f32>(0.00, 0.12, 0.32)
         );
     } else if (palette_id == 4u) {
         // Pastel
-        base = hsv_to_rgb(root_t, 0.42, 0.96);
+        base = hsv_to_rgb(root_t, 0.48, 1.0);
     } else {
         // Monochrome / Ink
-        let shade = 0.25 + 0.75 * root_t;
+        let shade = 0.30 + 0.70 * root_t;
         base = vec3<f32>(shade, shade, shade);
     }
 
+    var color = base;
     if (shading_mode == 0u) {
-        // Smooth exponential shading
-        let brightness = exp(-1.65 * iter_norm);
-        return base * (0.18 + 0.82 * brightness);
+        // Smooth exponential shading + luminous filament glow
+        let brightness = exp(-1.55 * iter_norm);
+        let filament = pow(clamp(iter_norm * 2.2, 0.0, 1.0), 1.4) * exp(-2.2 * iter_norm);
+        color = base * (0.20 + 0.85 * brightness) + (base * 0.85 + vec3<f32>(0.25)) * filament * glow * 1.4;
     } else if (shading_mode == 1u) {
-        // Discrete bands
-        let brightness = 1.0 - 0.82 * iter_norm;
-        return base * clamp(brightness, 0.12, 1.0);
+        // Discrete bands with subtle edge glow
+        let brightness = 1.0 - 0.78 * iter_norm;
+        color = base * clamp(brightness, 0.15, 1.0) + base * glow * 0.22 * (1.0 - iter_norm);
     } else {
-        // Basin glow (brighter near boundaries)
-        let glow = clamp(pow(iter_norm, 0.65) * 1.35, 0.0, 1.0);
-        return mix(base * 0.85, vec3<f32>(0.98, 0.98, 1.0), glow * 0.72);
+        // Basin glow (electric halo along boundaries)
+        let halo = clamp(pow(iter_norm, 0.58) * 1.45, 0.0, 1.0);
+        let tinted_white = mix(base, vec3<f32>(1.0, 0.99, 0.96), 0.55);
+        color = mix(base * 0.88, tinted_white * (1.0 + 0.65 * glow), halo * (0.65 + 0.35 * clamp(glow, 0.0, 1.0)));
     }
+
+    // Soft radiant boost + gentle highlight compression so glow doesn't clip harshly
+    let boosted = color * (1.0 + 0.32 * glow);
+    return boosted / (vec3<f32>(1.0) + 0.22 * boosted);
 }
 
 fn is_bad_f32(x: f32) -> bool {
@@ -750,7 +763,26 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let mag = length(final_z);
     let root_t = fract(angle / 6.2831853 + 0.13 * log(1.0 + mag));
     let iter_norm = clamp(smooth_iter / max(f32(max_iter), 1.0), 0.0, 1.0);
-    let rgb = palette_color(root_t, iter_norm, palette_id, shading_mode);
+    let glow = u.params_f.w;
+    let rgb = palette_color(root_t, iter_norm, palette_id, shading_mode, glow);
     return vec4<f32>(rgb, 1.0);
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expr::parse_expr;
+
+    #[test]
+    fn generates_wgsl_for_mixed_functions_with_glow() {
+        let expr = parse_expr("sin(exp(z)) + z^3 - 1").unwrap();
+        let wgsl = generate_wgsl(&expr);
+        assert!(wgsl.contains("fn eval_f_df(z: vec2<f32>) -> DualComplex"));
+        assert!(wgsl.contains("fn eval_f_df_df64(z: ComplexDF) -> DualComplexDF"));
+        assert!(wgsl.contains("dc_sin("));
+        assert!(wgsl.contains("dc_exp("));
+        assert!(wgsl.contains("dc_pow_i("));
+        assert!(wgsl.contains("let glow = u.params_f.w;"));
+    }
+}

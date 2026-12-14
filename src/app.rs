@@ -1,3 +1,4 @@
+use crate::camera::Camera2D;
 use crate::expr::parse_expr;
 use crate::renderer::{FractalPaintCallback, FractalRenderResources, FractalUniforms};
 use crate::shader_gen::generate_wgsl;
@@ -42,11 +43,7 @@ pub struct NewtonFractalApp {
     wgsl_source: Arc<String>,
     shader_version: u64,
 
-    // Camera in complex plane
-    center_x: f64,
-    center_y: f64,
-    /// Half-height of the viewport in complex-plane units.
-    half_height: f64,
+    camera: Camera2D,
 
     // Fractal parameters
     max_iterations: u32,
@@ -54,6 +51,7 @@ pub struct NewtonFractalApp {
     damping: f32,
     palette_id: u32,
     shading_mode: u32,
+    glow: f32,
     precision_mode: PrecisionMode,
 
     // Dynamic resolution
@@ -62,6 +60,12 @@ pub struct NewtonFractalApp {
     last_interaction: Instant,
     hovered_z: Option<(f64, f64)>,
     has_more_tiles: Arc<AtomicBool>,
+
+    // Floating panel visibility
+    show_function: bool,
+    show_colors: bool,
+    show_convergence: bool,
+    show_resolution: bool,
 }
 
 impl NewtonFractalApp {
@@ -85,20 +89,23 @@ impl NewtonFractalApp {
             parse_error: None,
             wgsl_source: Arc::new(wgsl),
             shader_version: 1,
-            center_x: 0.0,
-            center_y: 0.0,
-            half_height: 2.0,
+            camera: Camera2D::default(),
             max_iterations: 64,
             tolerance_exp: -5.0,
             damping: 1.0,
             palette_id: 0,
             shading_mode: 0,
+            glow: 0.85,
             precision_mode: PrecisionMode::Auto,
             interactive_scale: 0.5,
             idle_scale: 1.5,
             last_interaction: Instant::now() - Duration::from_secs(1),
             hovered_z: None,
             has_more_tiles: Arc::new(AtomicBool::new(false)),
+            show_function: true,
+            show_colors: false,
+            show_convergence: false,
+            show_resolution: false,
         }
     }
 
@@ -120,10 +127,8 @@ impl NewtonFractalApp {
         self.last_interaction = Instant::now();
     }
 
-    fn reset_view(&mut self) {
-        self.center_x = 0.0;
-        self.center_y = 0.0;
-        self.half_height = 2.0;
+    fn recalibrate_origin(&mut self) {
+        self.camera.reset_to_origin();
         self.mark_interaction();
     }
 
@@ -135,23 +140,32 @@ impl NewtonFractalApp {
 
     fn use_df64(&self) -> bool {
         match self.precision_mode {
-            PrecisionMode::Auto => (2.0 / self.half_height) >= 5_000.0,
+            PrecisionMode::Auto => self.camera.zoom_factor() >= 5_000.0,
             PrecisionMode::FastF32 => false,
             PrecisionMode::DeepDf64 => true,
         }
     }
 
-    fn screen_to_complex(
-        &self,
-        pos: egui::Pos2,
-        rect: egui::Rect,
-    ) -> (f64, f64) {
-        let aspect = (rect.width() / rect.height().max(1.0)) as f64;
-        let nx = ((pos.x - rect.center().x) / (rect.width() * 0.5).max(1.0)) as f64;
-        let ny = ((rect.center().y - pos.y) / (rect.height() * 0.5).max(1.0)) as f64;
-        let zx = self.center_x + nx * aspect * self.half_height;
-        let zy = self.center_y + ny * self.half_height;
-        (zx, zy)
+    fn translucent_frame() -> egui::Frame {
+        egui::Frame::NONE
+            .fill(egui::Color32::from_rgba_unmultiplied(16, 18, 26, 195))
+            .stroke(egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+            ))
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::same(12))
+    }
+
+    fn hud_frame() -> egui::Frame {
+        egui::Frame::NONE
+            .fill(egui::Color32::from_rgba_unmultiplied(14, 16, 24, 190))
+            .stroke(egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+            ))
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::symmetric(10, 6))
     }
 }
 
@@ -159,199 +173,43 @@ impl eframe::App for NewtonFractalApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
-        egui::Panel::left("controls")
-            .default_size(290.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading("Newton Fractal Explorer");
-                    ui.separator();
-
-                    ui.label("Complex function f(z):");
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.function_input)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("e.g. z^3 - 1, sin(exp(z)) - 1"),
-                    );
-                    if resp.changed() {
-                        self.apply_function_input();
-                    }
-                    if let Some(err) = &self.parse_error {
-                        ui.colored_label(egui::Color32::from_rgb(255, 110, 110), err);
-                    } else {
-                        ui.small("Supports z, i, pi, e, + - * / ^, sin, cos, tan, sinh, cosh, tanh, exp, ln, sqrt");
-                    }
-
-                    ui.add_space(6.0);
-                    ui.label("Presets:");
-                    ui.horizontal_wrapped(|ui| {
-                        for &(label, expr_str) in PRESETS {
-                            if ui.small_button(label).clicked() {
-                                self.function_input = expr_str.to_owned();
-                                self.apply_function_input();
-                            }
-                        }
-                    });
-
-                    ui.separator();
-                    ui.label("Color & Shading:");
-                    egui::ComboBox::from_label("Palette")
-                        .selected_text(PALETTE_NAMES[self.palette_id as usize])
-                        .show_ui(ui, |ui| {
-                            for (idx, name) in PALETTE_NAMES.iter().enumerate() {
-                                if ui
-                                    .selectable_value(&mut self.palette_id, idx as u32, *name)
-                                    .changed()
-                                {
-                                    self.mark_interaction();
-                                }
-                            }
-                        });
-
-                    egui::ComboBox::from_label("Shading")
-                        .selected_text(SHADING_NAMES[self.shading_mode as usize])
-                        .show_ui(ui, |ui| {
-                            for (idx, name) in SHADING_NAMES.iter().enumerate() {
-                                if ui
-                                    .selectable_value(&mut self.shading_mode, idx as u32, *name)
-                                    .changed()
-                                {
-                                    self.mark_interaction();
-                                }
-                            }
-                        });
-
-                    ui.separator();
-                    ui.label("Newton Solver:");
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut self.max_iterations, 8..=512)
-                                .text("Max iterations"),
-                        )
-                        .changed()
-                    {
-                        self.mark_interaction();
-                    }
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut self.tolerance_exp, -8.0..=-2.0)
-                                .step_by(0.5)
-                                .text("Log10 tolerance"),
-                        )
-                        .changed()
-                    {
-                        self.mark_interaction();
-                    }
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut self.damping, 0.1..=2.0)
-                                .step_by(0.05)
-                                .text("Damping (a)"),
-                        )
-                        .changed()
-                    {
-                        self.mark_interaction();
-                    }
-
-                    ui.separator();
-                    ui.label("Resolution & Precision:");
-                    ui.horizontal(|ui| {
-                        ui.label("Interactive:");
-                        for &(label, scale) in &[("0.25x", 0.25_f32), ("0.5x", 0.5), ("1.0x", 1.0)] {
-                            ui.selectable_value(&mut self.interactive_scale, scale, label);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Idle Hi-Res:");
-                        for &(label, scale) in &[("1.0x", 1.0_f32), ("1.5x", 1.5), ("2.0x", 2.0)] {
-                            if ui
-                                .selectable_value(&mut self.idle_scale, scale, label)
-                                .changed()
-                            {
-                                self.mark_interaction();
-                            }
-                        }
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label("Precision:");
-                        ui.selectable_value(&mut self.precision_mode, PrecisionMode::Auto, "Auto");
-                        ui.selectable_value(
-                            &mut self.precision_mode,
-                            PrecisionMode::FastF32,
-                            "f32",
-                        );
-                        ui.selectable_value(
-                            &mut self.precision_mode,
-                            PrecisionMode::DeepDf64,
-                            "df64",
-                        );
-                    });
-
-                    ui.separator();
-                    let zoom = 2.0 / self.half_height;
-                    ui.label(format!("Zoom: {zoom:.3e}x"));
-                    ui.label(format!("Center: {:.6} + {:.6}i", self.center_x, self.center_y));
-                    if let Some((zx, zy)) = self.hovered_z {
-                        ui.label(format!("Cursor: {zx:.6} + {zy:.6}i"));
-                    }
-                    if ui.button("Reset View").clicked() {
-                        self.reset_view();
-                    }
-                });
-            });
-
+        // 1. Full-screen fractal canvas
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let (rect, response) =
                     ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
 
-                // Pan
                 if response.dragged_by(egui::PointerButton::Primary) {
                     let delta = response.drag_delta();
-                    if delta != egui::Vec2::ZERO && rect.height() > 0.0 {
-                        let units_per_px = (2.0 * self.half_height) / rect.height() as f64;
-                        self.center_x -= delta.x as f64 * units_per_px;
-                        self.center_y += delta.y as f64 * units_per_px;
+                    if delta != egui::Vec2::ZERO {
+                        self.camera.pan_pixels(delta, rect.height());
                         self.mark_interaction();
                     }
                 }
 
-                // Double-click zoom in
                 if response.double_clicked() {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        let (zx, zy) = self.screen_to_complex(pos, rect);
-                        self.center_x = zx;
-                        self.center_y = zy;
-                        self.half_height = (self.half_height * 0.4).max(1e-13);
+                        self.camera.zoom_at(pos, rect, 0.4);
                         self.mark_interaction();
                     }
                 }
 
-                // Cursor tracking & scroll zoom toward cursor
                 self.hovered_z = response
                     .hover_pos()
                     .filter(|p| rect.contains(*p))
-                    .map(|p| self.screen_to_complex(p, rect));
+                    .map(|p| self.camera.screen_to_complex(p, rect));
 
                 if response.hovered() {
                     let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                     if scroll.abs() > 0.0 {
                         let zoom_factor = (1.0_f64 - scroll as f64 * 0.002).clamp(0.5, 2.0);
-                        if let Some(cursor) = response.hover_pos() {
-                            let (before_x, before_y) = self.screen_to_complex(cursor, rect);
-                            self.half_height = (self.half_height * zoom_factor).clamp(1e-13, 1e6);
-                            let (after_x, after_y) = self.screen_to_complex(cursor, rect);
-                            self.center_x += before_x - after_x;
-                            self.center_y += before_y - after_y;
-                        } else {
-                            self.half_height = (self.half_height * zoom_factor).clamp(1e-13, 1e6);
-                        }
+                        let anchor = response.hover_pos().unwrap_or_else(|| rect.center());
+                        self.camera.zoom_at(anchor, rect, zoom_factor);
                         self.mark_interaction();
                     }
                 }
 
-                // Dynamic resolution: interactive low-res -> idle high-res after 160ms
                 let is_interacting = self.last_interaction.elapsed() < Duration::from_millis(160);
                 if is_interacting {
                     ctx.request_repaint_after(Duration::from_millis(40));
@@ -366,9 +224,9 @@ impl eframe::App for NewtonFractalApp {
                 let target_w = ((rect.width() * ppp * res_scale).round() as u32).max(1);
                 let target_h = ((rect.height() * ppp * res_scale).round() as u32).max(1);
 
-                let (cx_hi, cx_lo) = Self::split_f64(self.center_x);
-                let (cy_hi, cy_lo) = Self::split_f64(self.center_y);
-                let (hh_hi, hh_lo) = Self::split_f64(self.half_height);
+                let (cx_hi, cx_lo) = Self::split_f64(self.camera.center_x);
+                let (cy_hi, cy_lo) = Self::split_f64(self.camera.center_y);
+                let (hh_hi, hh_lo) = Self::split_f64(self.camera.half_height);
                 let aspect = rect.width() / rect.height().max(1.0);
                 let use_df64 = self.use_df64();
 
@@ -385,7 +243,7 @@ impl eframe::App for NewtonFractalApp {
                         10.0_f32.powf(self.tolerance_exp),
                         target_w as f32,
                         target_h as f32,
-                        0.0,
+                        self.glow,
                     ],
                 };
 
@@ -415,20 +273,226 @@ impl eframe::App for NewtonFractalApp {
                 );
                 ui.painter().add(callback);
 
-                // Subtle status badge in bottom-right corner
+                // Bottom-right render status badge
                 let badge_text = format!(
                     "{target_w}x{target_h} | {} | {}",
-                    if is_interacting { "Interactive" } else { "Hi-Res" },
+                    if is_interacting {
+                        "Interactive"
+                    } else {
+                        "Hi-Res"
+                    },
                     if use_df64 { "df64" } else { "f32" }
                 );
-                let badge_pos = rect.right_bottom() - egui::vec2(12.0, 12.0);
                 ui.painter().text(
-                    badge_pos,
+                    rect.right_bottom() - egui::vec2(14.0, 12.0),
                     egui::Align2::RIGHT_BOTTOM,
                     badge_text,
                     egui::FontId::monospace(11.0),
-                    egui::Color32::from_rgba_unmultiplied(235, 240, 250, 190),
+                    egui::Color32::from_rgba_unmultiplied(235, 240, 250, 200),
                 );
             });
+
+        // 2. Compact top toggle bar + recalibrate button
+        egui::Area::new(ui.make_persistent_id("top_toggle_bar"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 10.0))
+            .show(&ctx, |ui| {
+                Self::hud_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.toggle_value(&mut self.show_function, "f(z) Function");
+                        ui.toggle_value(&mut self.show_colors, "Colors & Glow");
+                        ui.toggle_value(&mut self.show_convergence, "Convergence");
+                        ui.toggle_value(&mut self.show_resolution, "Resolution");
+                        ui.separator();
+                        if ui.button("Recalibrate (0, 0)").clicked() {
+                            self.recalibrate_origin();
+                        }
+                    });
+                });
+            });
+
+        // 3. Bottom-left live coordinate HUD
+        egui::Area::new(ui.make_persistent_id("coord_hud"))
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
+            .interactable(false)
+            .show(&ctx, |ui| {
+                Self::hud_frame().show(ui, |ui| {
+                    let cursor_str = match self.hovered_z {
+                        Some((zx, zy)) => self.camera.format_complex(zx, zy),
+                        None => "—".to_owned(),
+                    };
+                    let center_str = self
+                        .camera
+                        .format_complex(self.camera.center_x, self.camera.center_y);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Cursor: {cursor_str}   |   Center: {center_str}   |   Zoom: {:.2e}x",
+                            self.camera.zoom_factor()
+                        ))
+                        .monospace()
+                        .size(11.5)
+                        .color(egui::Color32::from_rgb(235, 240, 250)),
+                    );
+                });
+            });
+
+        let window_frame = Self::translucent_frame();
+
+        // 4. Separate floating translucent windows by function
+        let mut show_function = self.show_function;
+        egui::Window::new("Function f(z)")
+            .open(&mut show_function)
+            .default_pos([16.0, 58.0])
+            .default_width(300.0)
+            .resizable(false)
+            .frame(window_frame)
+            .show(&ctx, |ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.function_input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("e.g. z^3 - 1, sin(exp(z)) - 1"),
+                );
+                if resp.changed() {
+                    self.apply_function_input();
+                }
+                if let Some(err) = &self.parse_error {
+                    ui.colored_label(egui::Color32::from_rgb(255, 110, 110), err);
+                } else {
+                    ui.small("z, i, pi, e, + - * / ^, sin, cos, tan, sinh, cosh, exp, ln, sqrt");
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for &(label, expr_str) in PRESETS {
+                        if ui.small_button(label).clicked() {
+                            self.function_input = expr_str.to_owned();
+                            self.apply_function_input();
+                        }
+                    }
+                });
+            });
+        self.show_function = show_function;
+
+        let mut show_colors = self.show_colors;
+        egui::Window::new("Shading & Coloring")
+            .open(&mut show_colors)
+            .default_pos([16.0, 240.0])
+            .default_width(270.0)
+            .resizable(false)
+            .frame(window_frame)
+            .show(&ctx, |ui| {
+                egui::ComboBox::from_label("Palette")
+                    .selected_text(PALETTE_NAMES[self.palette_id as usize])
+                    .show_ui(ui, |ui| {
+                        for (idx, name) in PALETTE_NAMES.iter().enumerate() {
+                            if ui
+                                .selectable_value(&mut self.palette_id, idx as u32, *name)
+                                .changed()
+                            {
+                                self.mark_interaction();
+                            }
+                        }
+                    });
+
+                egui::ComboBox::from_label("Shading")
+                    .selected_text(SHADING_NAMES[self.shading_mode as usize])
+                    .show_ui(ui, |ui| {
+                        for (idx, name) in SHADING_NAMES.iter().enumerate() {
+                            if ui
+                                .selectable_value(&mut self.shading_mode, idx as u32, *name)
+                                .changed()
+                            {
+                                self.mark_interaction();
+                            }
+                        }
+                    });
+
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.glow, 0.0..=2.0)
+                            .step_by(0.05)
+                            .text("Glow"),
+                    )
+                    .changed()
+                {
+                    self.mark_interaction();
+                }
+            });
+        self.show_colors = show_colors;
+
+        let mut show_convergence = self.show_convergence;
+        egui::Window::new("Convergence")
+            .open(&mut show_convergence)
+            .default_pos([16.0, 400.0])
+            .default_width(270.0)
+            .resizable(false)
+            .frame(window_frame)
+            .show(&ctx, |ui| {
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.max_iterations, 8..=512).text("Max iterations"),
+                    )
+                    .changed()
+                {
+                    self.mark_interaction();
+                }
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.tolerance_exp, -8.0..=-2.0)
+                            .step_by(0.5)
+                            .text("Log10 tol"),
+                    )
+                    .changed()
+                {
+                    self.mark_interaction();
+                }
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.damping, 0.1..=2.0)
+                            .step_by(0.05)
+                            .text("Damping (a)"),
+                    )
+                    .changed()
+                {
+                    self.mark_interaction();
+                }
+            });
+        self.show_convergence = show_convergence;
+
+        let mut show_resolution = self.show_resolution;
+        egui::Window::new("Resolution & Precision")
+            .open(&mut show_resolution)
+            .default_pos([960.0, 58.0])
+            .default_width(290.0)
+            .resizable(false)
+            .frame(window_frame)
+            .show(&ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Interactive:");
+                    for &(label, scale) in &[("0.25x", 0.25_f32), ("0.5x", 0.5), ("1.0x", 1.0)] {
+                        ui.selectable_value(&mut self.interactive_scale, scale, label);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Idle Hi-Res:");
+                    for &(label, scale) in &[("1.0x", 1.0_f32), ("1.5x", 1.5), ("2.0x", 2.0)] {
+                        if ui
+                            .selectable_value(&mut self.idle_scale, scale, label)
+                            .changed()
+                        {
+                            self.mark_interaction();
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Precision:");
+                    ui.selectable_value(&mut self.precision_mode, PrecisionMode::Auto, "Auto");
+                    ui.selectable_value(&mut self.precision_mode, PrecisionMode::FastF32, "f32");
+                    ui.selectable_value(&mut self.precision_mode, PrecisionMode::DeepDf64, "df64");
+                });
+                ui.add_space(4.0);
+                if ui.button("Recalibrate to (0, 0)").clicked() {
+                    self.recalibrate_origin();
+                }
+            });
+        self.show_resolution = show_resolution;
     }
 }

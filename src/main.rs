@@ -1,4 +1,5 @@
 mod app;
+mod camera;
 mod expr;
 mod renderer;
 mod shader_gen;
