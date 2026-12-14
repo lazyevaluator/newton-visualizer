@@ -528,8 +528,9 @@ impl FractalRenderResources {
     }
 
     fn ensure_work_texture(&mut self, device: &wgpu::Device, size: [u32; 2]) {
-        let w = size[0].max(1);
-        let h = size[1].max(1);
+        let max_dim = device.limits().max_texture_dimension_2d.max(1);
+        let w = size[0].clamp(1, max_dim);
+        let h = size[1].clamp(1, max_dim);
         if self.work_texture.is_some() && self.work_size == [w, h] {
             return;
         }
@@ -558,8 +559,9 @@ impl FractalRenderResources {
     }
 
     fn ensure_display_texture(&mut self, device: &wgpu::Device, size: [u32; 2]) {
-        let w = size[0].max(1);
-        let h = size[1].max(1);
+        let max_dim = device.limits().max_texture_dimension_2d.max(1);
+        let w = size[0].clamp(1, max_dim);
+        let h = size[1].clamp(1, max_dim);
         if self.display_texture.is_some() && self.display_size == [w, h] {
             return;
         }
