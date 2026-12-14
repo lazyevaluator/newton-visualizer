@@ -378,7 +378,7 @@ pub fn compute_newton_orbit(
     let c = C64::new(c_param.0, c_param.1);
     let damp = C64::new(damping.0, damping.1);
     let tol2 = tol * tol;
-    let max_steps = max_iter.min(64);
+    let max_steps = max_iter;
     let mut points = Vec::with_capacity(max_steps as usize + 1);
     let mut steps = Vec::with_capacity(max_steps as usize);
     points.push(z0);
