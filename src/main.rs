@@ -7,6 +7,7 @@ mod orbit;
 mod renderer;
 mod roots;
 mod shader_gen;
+mod share;
 
 use app::NewtonFractalApp;
 #[cfg(not(target_arch = "wasm32"))]

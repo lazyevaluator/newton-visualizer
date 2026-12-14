@@ -8,6 +8,9 @@ use crate::renderer::{
 };
 use crate::roots::find_finite_roots;
 use crate::shader_gen::generate_wgsl;
+#[cfg(target_arch = "wasm32")]
+use crate::share::decode_hash;
+use crate::share::{encode_hash, ShareState};
 use eframe::egui;
 use eframe::egui_wgpu;
 #[cfg(not(target_arch = "wasm32"))]
@@ -80,6 +83,7 @@ pub struct NewtonFractalApp {
     orbit_cache: Option<(OrbitCacheKey, OrbitResult)>,
     show_orbit_inspector: bool,
     show_grid: bool,
+    share_copied_until_secs: f64,
 
     camera: Camera2D,
 
@@ -150,13 +154,27 @@ impl NewtonFractalApp {
             }
         }
 
-        let default_fn = "z^3 - 1";
-        let expr = parse_expr(default_fn).expect("default function must parse");
+        #[cfg(target_arch = "wasm32")]
+        let init_share = web_sys::window()
+            .and_then(|w| w.location().hash().ok())
+            .and_then(|h| decode_hash(&h));
+        #[cfg(not(target_arch = "wasm32"))]
+        let init_share: Option<ShareState> = None;
+
+        let mut initial = ShareState::default();
+        if let Some(s) = init_share {
+            if parse_expr(&s.f).is_ok() {
+                initial = s;
+            }
+        }
+        initial.p = initial.p.min((PALETTE_NAMES.len() - 1) as u32);
+
+        let expr = parse_expr(&initial.f).expect("initial function must parse");
         let wgsl = generate_wgsl(&expr);
-        let finite_roots = find_finite_roots(&expr, (1.0, 0.0));
+        let finite_roots = find_finite_roots(&expr, (initial.cr as f64, initial.ci as f64));
 
         Self {
-            function_input: default_fn.to_owned(),
+            function_input: initial.f,
             parsed_expr: expr,
             parse_error: None,
             wgsl_source: Arc::new(wgsl),
@@ -168,14 +186,21 @@ impl NewtonFractalApp {
             orbit_cache: None,
             show_orbit_inspector: false,
             show_grid: false,
-            camera: Camera2D::default(),
-            max_iterations: 64,
-            tolerance_exp: -5.0,
-            damping_re: 1.0,
-            damping_im: 0.0,
-            param_c_re: 1.0,
-            param_c_im: 0.0,
-            palette_id: 0,
+            share_copied_until_secs: -1.0,
+            camera: Camera2D {
+                center_x: initial.cx,
+                center_x_lo: 0.0,
+                center_y: initial.cy,
+                center_y_lo: 0.0,
+                half_height: initial.hh.clamp(Camera2D::MIN_HALF_HEIGHT, Camera2D::MAX_HALF_HEIGHT),
+            },
+            max_iterations: initial.mi,
+            tolerance_exp: initial.te,
+            damping_re: initial.dr,
+            damping_im: initial.di,
+            param_c_re: initial.cr,
+            param_c_im: initial.ci,
+            palette_id: initial.p,
             custom_colors: [
                 [0.12, 0.14, 0.48],
                 [0.95, 0.28, 0.45],
@@ -183,15 +208,15 @@ impl NewtonFractalApp {
                 [0.12, 0.85, 0.80],
             ],
             rng_state: 0x5EED_CAFE_1234_5678,
-            domain_coloring: false,
-            band_strength: 0.0,
-            basin_glow: 0.0,
-            conv_order_mix: 0.0,
-            glow: 0.85,
-            hue_deg: 0.0,
-            vivid: 1.0,
-            density: 1.0,
-            offset: 0.0,
+            domain_coloring: initial.dc,
+            band_strength: initial.bs,
+            basin_glow: initial.bg,
+            conv_order_mix: initial.co,
+            glow: initial.g,
+            hue_deg: initial.h,
+            vivid: initial.v,
+            density: initial.d,
+            offset: initial.o,
             precision_mode: PrecisionMode::Auto,
             interactive_scale: 0.5,
             idle_scale: 1.5,
@@ -237,6 +262,49 @@ impl NewtonFractalApp {
     fn recalibrate_origin(&mut self) {
         self.camera.reset_to_origin();
         self.mark_interaction();
+    }
+
+    fn copy_share_link(&mut self, ctx: &egui::Context) {
+        let state = ShareState {
+            f: self.function_input.clone(),
+            cx: self.camera.center_x + self.camera.center_x_lo,
+            cy: self.camera.center_y + self.camera.center_y_lo,
+            hh: self.camera.half_height,
+            p: self.palette_id,
+            g: self.glow,
+            h: self.hue_deg,
+            v: self.vivid,
+            d: self.density,
+            o: self.offset,
+            bs: self.band_strength,
+            bg: self.basin_glow,
+            co: self.conv_order_mix,
+            mi: self.max_iterations,
+            te: self.tolerance_exp,
+            dr: self.damping_re,
+            di: self.damping_im,
+            cr: self.param_c_re,
+            ci: self.param_c_im,
+            dc: self.domain_coloring,
+        };
+        let hash = encode_hash(&state);
+
+        #[cfg(target_arch = "wasm32")]
+        let url = {
+            if let Some(win) = web_sys::window() {
+                let loc = win.location();
+                let _ = loc.set_hash(&format!("#{hash}"));
+                loc.href()
+                    .unwrap_or_else(|_| format!("https://lazyevaluator.github.io/newton-visualizer/#{hash}"))
+            } else {
+                format!("https://lazyevaluator.github.io/newton-visualizer/#{hash}")
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let url = format!("https://lazyevaluator.github.io/newton-visualizer/#{hash}");
+
+        ctx.copy_text(url);
+        self.share_copied_until_secs = self.current_time_secs + 2.0;
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -809,6 +877,18 @@ impl eframe::App for NewtonFractalApp {
                         }
                         if ui.button("Recalibrate (0, 0)").clicked() {
                             self.recalibrate_origin();
+                        }
+                        let share_label = if self.current_time_secs < self.share_copied_until_secs {
+                            "Copied!"
+                        } else {
+                            "Share URL"
+                        };
+                        if ui
+                            .button(share_label)
+                            .on_hover_text("Copy shareable link with current function, zoom & colors")
+                            .clicked()
+                        {
+                            self.copy_share_link(&ctx);
                         }
                     });
                 });
