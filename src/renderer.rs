@@ -323,9 +323,28 @@ fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
         if (all(p1 == p0) && all(p2 == p0) && all(p3 == p0)) {
             return vec4<f32>(c0, 1.0);
         }
-        let c1 = select(shade_data(textureLoad(tex, p1, 0)), c0, all(p1 == p0));
-        let c2 = select(shade_data(textureLoad(tex, p2, 0)), c0, all(p2 == p0));
-        let c3 = select(shade_data(textureLoad(tex, p3, 0)), c0, all(p3 == p0));
+        var c1 = c0;
+        if (!all(p1 == p0)) {
+            c1 = shade_data(textureLoad(tex, p1, 0));
+        }
+        var c2 = c0;
+        if (!all(p2 == p0)) {
+            if (all(p2 == p1)) {
+                c2 = c1;
+            } else {
+                c2 = shade_data(textureLoad(tex, p2, 0));
+            }
+        }
+        var c3 = c0;
+        if (!all(p3 == p0)) {
+            if (all(p3 == p1)) {
+                c3 = c1;
+            } else if (all(p3 == p2)) {
+                c3 = c2;
+            } else {
+                c3 = shade_data(textureLoad(tex, p3, 0));
+            }
+        }
         return vec4<f32>((c0 + c1 + c2 + c3) * 0.25, 1.0);
     }
 

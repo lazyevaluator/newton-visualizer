@@ -61,7 +61,28 @@ fn emit_f32_expr(expr: &Expr, out: &mut String, next_id: &mut usize) -> String {
                     if im.abs() < 1e-12 && (re.fract().abs() < 1e-12) && re.abs() <= 64.0 {
                         let n = *re as i32;
                         let a = emit_f32_expr(lhs, out, next_id);
-                        let _ = writeln!(out, "    let {var} = dc_pow_i({a}, {n});");
+                        match n {
+                            0 => {
+                                let _ = writeln!(out, "    let {var} = dc_const(vec2<f32>(1.0, 0.0));");
+                            }
+                            1 => return a,
+                            2 => {
+                                let _ = writeln!(out, "    let {var} = dc_mul({a}, {a});");
+                            }
+                            3 => {
+                                let sq = format!("{var}_sq");
+                                let _ = writeln!(out, "    let {sq} = dc_mul({a}, {a});");
+                                let _ = writeln!(out, "    let {var} = dc_mul({a}, {sq});");
+                            }
+                            4 => {
+                                let sq = format!("{var}_sq");
+                                let _ = writeln!(out, "    let {sq} = dc_mul({a}, {a});");
+                                let _ = writeln!(out, "    let {var} = dc_mul({sq}, {sq});");
+                            }
+                            _ => {
+                                let _ = writeln!(out, "    let {var} = dc_pow_i({a}, {n});");
+                            }
+                        }
                         return var;
                     }
                 }
@@ -142,7 +163,28 @@ fn emit_df64_expr(expr: &Expr, out: &mut String, next_id: &mut usize) -> String 
                     if im.abs() < 1e-12 && (re.fract().abs() < 1e-12) && re.abs() <= 64.0 {
                         let n = *re as i32;
                         let a = emit_df64_expr(lhs, out, next_id);
-                        let _ = writeln!(out, "    let {var} = dcdf_pow_i({a}, {n});");
+                        match n {
+                            0 => {
+                                let _ = writeln!(out, "    let {var} = dcdf_const(ComplexDF(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 0.0)));");
+                            }
+                            1 => return a,
+                            2 => {
+                                let _ = writeln!(out, "    let {var} = dcdf_mul({a}, {a});");
+                            }
+                            3 => {
+                                let sq = format!("{var}_sq");
+                                let _ = writeln!(out, "    let {sq} = dcdf_mul({a}, {a});");
+                                let _ = writeln!(out, "    let {var} = dcdf_mul({a}, {sq});");
+                            }
+                            4 => {
+                                let sq = format!("{var}_sq");
+                                let _ = writeln!(out, "    let {sq} = dcdf_mul({a}, {a});");
+                                let _ = writeln!(out, "    let {var} = dcdf_mul({sq}, {sq});");
+                            }
+                            _ => {
+                                let _ = writeln!(out, "    let {var} = dcdf_pow_i({a}, {n});");
+                            }
+                        }
                         return var;
                     }
                 }
@@ -225,7 +267,28 @@ fn emit_qf96_expr(expr: &Expr, out: &mut String, next_id: &mut usize) -> String 
                     if im.abs() < 1e-12 && (re.fract().abs() < 1e-12) && re.abs() <= 64.0 {
                         let n = *re as i32;
                         let a = emit_qf96_expr(lhs, out, next_id);
-                        let _ = writeln!(out, "    let {var} = dcqf_pow_i({a}, {n});");
+                        match n {
+                            0 => {
+                                let _ = writeln!(out, "    let {var} = dcqf_const(ComplexQF(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0)));");
+                            }
+                            1 => return a,
+                            2 => {
+                                let _ = writeln!(out, "    let {var} = dcqf_mul({a}, {a});");
+                            }
+                            3 => {
+                                let sq = format!("{var}_sq");
+                                let _ = writeln!(out, "    let {sq} = dcqf_mul({a}, {a});");
+                                let _ = writeln!(out, "    let {var} = dcqf_mul({a}, {sq});");
+                            }
+                            4 => {
+                                let sq = format!("{var}_sq");
+                                let _ = writeln!(out, "    let {sq} = dcqf_mul({a}, {a});");
+                                let _ = writeln!(out, "    let {var} = dcqf_mul({sq}, {sq});");
+                            }
+                            _ => {
+                                let _ = writeln!(out, "    let {var} = dcqf_pow_i({a}, {n});");
+                            }
+                        }
                         return var;
                     }
                 }
@@ -415,9 +478,8 @@ fn dc_mul(a: DualComplex, b: DualComplex) -> DualComplex {
 
 fn dc_div(a: DualComplex, b: DualComplex) -> DualComplex {
     let v = c_div(a.v, b.v);
-    let num = c_mul(a.d, b.v) - c_mul(a.v, b.d);
-    let den = c_mul(b.v, b.v);
-    return DualComplex(v, c_div(num, den));
+    let d = c_div(a.d - c_mul(v, b.d), b.v);
+    return DualComplex(v, d);
 }
 
 fn dc_pow_i(a: DualComplex, n_in: i32) -> DualComplex {
@@ -669,9 +731,8 @@ fn dcdf_mul(a: DualComplexDF, b: DualComplexDF) -> DualComplexDF {
 
 fn dcdf_div(a: DualComplexDF, b: DualComplexDF) -> DualComplexDF {
     let v = cdf_div(a.v, b.v);
-    let num = cdf_sub(cdf_mul(a.d, b.v), cdf_mul(a.v, b.d));
-    let den = cdf_mul(b.v, b.v);
-    return DualComplexDF(v, cdf_div(num, den));
+    let d = cdf_div(cdf_sub(a.d, cdf_mul(v, b.d)), b.v);
+    return DualComplexDF(v, d);
 }
 
 fn dcdf_pow_i(a: DualComplexDF, n_in: i32) -> DualComplexDF {
@@ -844,9 +905,8 @@ fn dcqf_mul(a: DualComplexQF, b: DualComplexQF) -> DualComplexQF {
 
 fn dcqf_div(a: DualComplexQF, b: DualComplexQF) -> DualComplexQF {
     let v = cqf_div(a.v, b.v);
-    let num = cqf_sub(cqf_mul(a.d, b.v), cqf_mul(a.v, b.d));
-    let den = cqf_mul(b.v, b.v);
-    return DualComplexQF(v, cqf_div(num, den));
+    let d = cqf_div(cqf_sub(a.d, cqf_mul(v, b.d)), b.v);
+    return DualComplexQF(v, d);
 }
 
 fn dcqf_pow_i(a: DualComplexQF, n_in: i32) -> DualComplexQF {
@@ -922,6 +982,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let damp = vec2<f32>(u.view.w, u.extra_c.z);
     let tol = u.params_f.x;
     let tol2 = tol * tol;
+    let f_tol2 = max(tol2 * 100.0, 1e-10);
 
     if (domain_mode) {
         let half_h = u.view.x;
@@ -958,11 +1019,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             if (df2 < 1e-26) {
                 break;
             }
-            let step = c_div(res.v, res.d);
+            let step = vec2<f32>(
+                res.v.x * res.d.x + res.v.y * res.d.y,
+                res.v.y * res.d.x - res.v.x * res.d.y
+            ) / df2;
             let step2 = dot(step, step);
             let f2 = dot(res.v, res.v);
 
-            if (step2 < tol2 && f2 < max(tol2 * 100.0, 1e-10)) {
+            if (step2 < tol2 && f2 < f_tol2) {
                 var frac = 0.0;
                 if (prev_step2 > step2 && step2 > 0.0) {
                     let log_tol = log(tol2);
@@ -1017,7 +1081,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let step2 = sx * sx + sy * sy;
             let f2 = vx * vx + vy * vy;
 
-            if (step2 < tol2 && f2 < max(tol2 * 100.0, 1e-10)) {
+            if (step2 < tol2 && f2 < f_tol2) {
                 var frac = 0.0;
                 if (prev_step2 > step2 && step2 > 0.0) {
                     let log_tol = log(tol2);
@@ -1075,7 +1139,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let step2 = sx * sx + sy * sy;
             let f2 = vx * vx + vy * vy;
 
-            if (step2 < tol2 && f2 < max(tol2 * 100.0, 1e-10)) {
+            if (step2 < tol2 && f2 < f_tol2) {
                 var frac = 0.0;
                 if (prev_step2 > step2 && step2 > 0.0) {
                     let log_tol = log(tol2);
@@ -1133,7 +1197,7 @@ mod tests {
         assert!(wgsl.contains("fn eval_f_df_df64(z: ComplexDF) -> DualComplexDF"));
         assert!(wgsl.contains("dc_sin("));
         assert!(wgsl.contains("dc_exp("));
-        assert!(wgsl.contains("dc_pow_i("));
+        assert!(wgsl.contains("dc_mul("));
         assert!(wgsl.contains("conv_order"));
         assert!(wgsl.contains("eval_f_df_qf96"));
         assert!(wgsl.contains("domain_mode"));
