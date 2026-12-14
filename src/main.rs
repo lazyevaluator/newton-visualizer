@@ -2,6 +2,7 @@ mod app;
 mod camera;
 mod expr;
 mod renderer;
+mod roots;
 mod shader_gen;
 
 use app::NewtonFractalApp;

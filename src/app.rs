@@ -1,6 +1,7 @@
 use crate::camera::Camera2D;
 use crate::expr::parse_expr;
 use crate::renderer::{FractalPaintCallback, FractalRenderResources, FractalUniforms};
+use crate::roots::find_finite_roots;
 use crate::shader_gen::generate_wgsl;
 use eframe::egui;
 use eframe::egui_wgpu;
@@ -47,6 +48,8 @@ pub struct NewtonFractalApp {
     parse_error: Option<String>,
     wgsl_source: Arc<String>,
     shader_version: u64,
+    finite_roots: Option<Vec<(f64, f64)>>,
+    show_roots: bool,
 
     camera: Camera2D,
 
@@ -90,12 +93,15 @@ impl NewtonFractalApp {
         let default_fn = "z^3 - 1";
         let expr = parse_expr(default_fn).expect("default function must parse");
         let wgsl = generate_wgsl(&expr);
+        let finite_roots = find_finite_roots(&expr);
 
         Self {
             function_input: default_fn.to_owned(),
             parse_error: None,
             wgsl_source: Arc::new(wgsl),
             shader_version: 1,
+            finite_roots,
+            show_roots: true,
             camera: Camera2D::default(),
             max_iterations: 64,
             tolerance_exp: -5.0,
@@ -122,6 +128,7 @@ impl NewtonFractalApp {
                 self.parse_error = None;
                 self.wgsl_source = Arc::new(generate_wgsl(&expr));
                 self.shader_version = self.shader_version.wrapping_add(1);
+                self.finite_roots = find_finite_roots(&expr);
                 self.mark_interaction();
             }
             Err(err) => {
@@ -283,6 +290,23 @@ impl eframe::App for NewtonFractalApp {
                 );
                 ui.painter().add(callback);
 
+                if self.show_roots {
+                    if let Some(roots) = &self.finite_roots {
+                        let root_painter = ui.painter().with_clip_rect(rect);
+                        for &(rx, ry) in roots {
+                            let pos = self.camera.complex_to_screen(rx, ry, rect);
+                            if rect.expand(8.0).contains(pos) {
+                                root_painter.circle_filled(
+                                    pos,
+                                    5.0,
+                                    egui::Color32::from_rgba_unmultiplied(15, 18, 25, 220),
+                                );
+                                root_painter.circle_filled(pos, 3.0, egui::Color32::WHITE);
+                            }
+                        }
+                    }
+                }
+
                 // Bottom-right render status badge
                 let badge_text = format!(
                     "{target_w}x{target_h} | {} | {}",
@@ -434,6 +458,17 @@ impl eframe::App for NewtonFractalApp {
                     .changed()
                 {
                     self.mark_interaction();
+                }
+
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.show_roots, "Highlight finite roots");
+                match &self.finite_roots {
+                    Some(roots) => {
+                        ui.small(format!("Detected {} distinct root(s)", roots.len()));
+                    }
+                    None => {
+                        ui.small("Non-polynomial: root dots hidden");
+                    }
                 }
             });
         self.show_colors = show_colors;

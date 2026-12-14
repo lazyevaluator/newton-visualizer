@@ -42,6 +42,16 @@ impl Camera2D {
         (zx, zy)
     }
 
+    /// Maps complex coordinates `(re, im)` back to a screen position inside `rect`.
+    pub fn complex_to_screen(&self, re: f64, im: f64, rect: egui::Rect) -> egui::Pos2 {
+        let aspect = (rect.width() / rect.height().max(1.0)) as f64;
+        let nx = (re - self.center_x) / (aspect * self.half_height);
+        let ny = (im - self.center_y) / self.half_height;
+        let x = rect.center().x + (nx as f32) * (rect.width() * 0.5);
+        let y = rect.center().y - (ny as f32) * (rect.height() * 0.5);
+        egui::pos2(x, y)
+    }
+
     /// Pans the camera by a pixel delta in `rect`.
     pub fn pan_pixels(&mut self, delta: egui::Vec2, rect_height: f32) {
         if rect_height <= 0.0 {
@@ -126,5 +136,20 @@ mod tests {
         let s2 = deep.format_complex(0.123456789012, -0.5);
         assert!(s2.len() > s1.len());
         assert!(s2.contains("0.12345678901"));
+    }
+
+    #[test]
+    fn screen_and_complex_round_trip() {
+        let cam = Camera2D {
+            center_x: -0.5,
+            center_y: 0.75,
+            half_height: 1.5,
+        };
+        let rect = test_rect();
+        let p = egui::pos2(235.0, 310.0);
+        let (re, im) = cam.screen_to_complex(p, rect);
+        let back = cam.complex_to_screen(re, im, rect);
+        assert!((back.x - p.x).abs() < 1e-3);
+        assert!((back.y - p.y).abs() < 1e-3);
     }
 }
