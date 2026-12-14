@@ -765,6 +765,7 @@ impl eframe::App for NewtonFractalApp {
 
                 ui.add_space(4.0);
                 ui.strong("Shading Layers");
+                ui.small("Base is Smooth (set sliders to 0 for pure Smooth)");
                 ui.add(
                     egui::Slider::new(&mut self.band_strength, 0.0..=1.0)
                         .step_by(0.05)

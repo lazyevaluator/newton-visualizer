@@ -787,6 +787,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0, -1.0, 0.0, 0.0);
     }
 
+    if (length(final_z) < max(tol * 10.0, 5e-4)) {
+        final_z = vec2<f32>(0.0, 0.0);
+    }
     let angle = atan2(final_z.y, final_z.x);
     let mag = length(final_z);
     let root_t = fract(angle / 6.2831853 + 0.13 * log(1.0 + mag));
