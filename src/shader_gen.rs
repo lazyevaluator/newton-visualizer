@@ -9,6 +9,9 @@ pub fn generate_wgsl(expr: &Expr) -> String {
     let mut df64_body = String::new();
     let df64_var = emit_df64_expr(expr, &mut df64_body, &mut 0);
 
+    let mut qf96_body = String::new();
+    let qf96_var = emit_qf96_expr(expr, &mut qf96_body, &mut 0);
+
     format!(
         r#"{WGSL_HEADER}
 
@@ -18,6 +21,10 @@ fn eval_f_df(z: vec2<f32>) -> DualComplex {{
 
 fn eval_f_df_df64(z: ComplexDF) -> DualComplexDF {{
 {df64_body}    return {df64_var};
+}}
+
+fn eval_f_df_qf96(z: ComplexQF) -> DualComplexQF {{
+{qf96_body}    return {qf96_var};
 }}
 
 {WGSL_MAIN}
@@ -177,6 +184,89 @@ fn emit_df64_expr(expr: &Expr, out: &mut String, next_id: &mut usize) -> String 
     var
 }
 
+fn split_f64_to_qf(val: f64) -> (f32, f32, f32) {
+    let l0 = val as f32;
+    let r1 = val - f64::from(l0);
+    let l1 = r1 as f32;
+    let l2 = (r1 - f64::from(l1)) as f32;
+    (l0, l1, l2)
+}
+
+fn emit_qf96_expr(expr: &Expr, out: &mut String, next_id: &mut usize) -> String {
+    let id = *next_id;
+    *next_id += 1;
+    let var = format!("q_{id}");
+
+    match expr {
+        Expr::Const(re, im) => {
+            let (r0, r1, r2) = split_f64_to_qf(*re);
+            let (i0, i1, i2) = split_f64_to_qf(*im);
+            let _ = writeln!(
+                out,
+                "    let {var} = dcqf_const(ComplexQF(vec3<f32>({r0:.9}, {r1:.9}, {r2:.9}), vec3<f32>({i0:.9}, {i1:.9}, {i2:.9})));"
+            );
+        }
+        Expr::VarZ => {
+            let _ = writeln!(out, "    let {var} = dcqf_var_z(z);");
+        }
+        Expr::VarC => {
+            let _ = writeln!(
+                out,
+                "    let {var} = dcqf_const(cqf_from_f32(vec2<f32>(u.extra_c.x, u.extra_c.y)));"
+            );
+        }
+        Expr::Neg(inner) => {
+            let a = emit_qf96_expr(inner, out, next_id);
+            let _ = writeln!(out, "    let {var} = dcqf_neg({a});");
+        }
+        Expr::Binary(op, lhs, rhs) => {
+            if *op == BinOp::Pow {
+                if let Expr::Const(re, im) = rhs.as_ref() {
+                    if im.abs() < 1e-12 && (re.fract().abs() < 1e-12) && re.abs() <= 64.0 {
+                        let n = *re as i32;
+                        let a = emit_qf96_expr(lhs, out, next_id);
+                        let _ = writeln!(out, "    let {var} = dcqf_pow_i({a}, {n});");
+                        return var;
+                    }
+                }
+            }
+            let a = emit_qf96_expr(lhs, out, next_id);
+            let b = emit_qf96_expr(rhs, out, next_id);
+            let fn_name = match op {
+                BinOp::Add => "dcqf_add",
+                BinOp::Sub => "dcqf_sub",
+                BinOp::Mul => "dcqf_mul",
+                BinOp::Div => "dcqf_div",
+                BinOp::Pow => "dcqf_pow",
+            };
+            let _ = writeln!(out, "    let {var} = {fn_name}({a}, {b});");
+        }
+        Expr::Func(func, arg) => {
+            let a = emit_qf96_expr(arg, out, next_id);
+            let fn_name = match func {
+                FuncName::Sin => "dcqf_sin",
+                FuncName::Cos => "dcqf_cos",
+                FuncName::Tan => "dcqf_tan",
+                FuncName::Asin => "dcqf_asin",
+                FuncName::Acos => "dcqf_acos",
+                FuncName::Atan => "dcqf_atan",
+                FuncName::Sinh => "dcqf_sinh",
+                FuncName::Cosh => "dcqf_cosh",
+                FuncName::Tanh => "dcqf_tanh",
+                FuncName::Asinh => "dcqf_asinh",
+                FuncName::Acosh => "dcqf_acosh",
+                FuncName::Atanh => "dcqf_atanh",
+                FuncName::Exp => "dcqf_exp",
+                FuncName::Ln => "dcqf_ln",
+                FuncName::Sqrt => "dcqf_sqrt",
+            };
+            let _ = writeln!(out, "    let {var} = {fn_name}({a});");
+        }
+    }
+
+    var
+}
+
 const WGSL_HEADER: &str = r#"
 struct Uniforms {
     // Double-float center: (center_x.hi, center_x.lo, center_y.hi, center_y.lo)
@@ -189,6 +279,8 @@ struct Uniforms {
     params_f: vec4<f32>,
     // (c_re, c_im, damp_im, _pad)
     extra_c: vec4<f32>,
+    // 3rd limbs for qf96: (center_x.l2, center_y.l2, half_h.l2, _pad)
+    qf_lo: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -638,6 +730,181 @@ fn dcdf_atan(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_atan(dcdf_t
 fn dcdf_asinh(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_asinh(dcdf_to_f32(a))); }
 fn dcdf_acosh(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_acosh(dcdf_to_f32(a))); }
 fn dcdf_atanh(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_atanh(dcdf_to_f32(a))); }
+
+// ---------------- Triple-Float (qf96, ~72-bit) Arithmetic ----------------
+
+fn qf_from_f32(a: f32) -> vec3<f32> {
+    return vec3<f32>(a, 0.0, 0.0);
+}
+
+fn qf_add(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    let s0 = df_two_sum(a.x, b.x);
+    let s1 = df_two_sum(a.y, b.y);
+    let t0 = df_two_sum(s0.y, s1.x);
+    let r0 = df_quick_two_sum(s0.x, t0.x);
+    let r1 = df_quick_two_sum(r0.y, t0.y + s1.y + a.z + b.z);
+    return vec3<f32>(r0.x, r1.x, r1.y);
+}
+
+fn qf_sub(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    return qf_add(a, -b);
+}
+
+fn qf_mul(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    let p0 = df_two_prod(a.x, b.x);
+    let p1 = df_two_prod(a.x, b.y);
+    let p2 = df_two_prod(a.y, b.x);
+    let cross = df_two_sum(p1.x, p2.x);
+    let lo = p1.y + p2.y + cross.y + a.x * b.z + a.z * b.x + a.y * b.y;
+    let t = df_two_sum(p0.y, cross.x);
+    let r0 = df_quick_two_sum(p0.x, t.x);
+    let r1 = df_quick_two_sum(r0.y, t.y + lo);
+    return vec3<f32>(r0.x, r1.x, r1.y);
+}
+
+fn qf_div(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    let q0 = a.x / b.x;
+    let r1 = qf_sub(a, qf_mul(qf_from_f32(q0), b));
+    let q1 = r1.x / b.x;
+    let r2 = qf_sub(r1, qf_mul(qf_from_f32(q1), b));
+    let q2 = r2.x / b.x;
+    return qf_add(vec3<f32>(q0, q1, 0.0), qf_from_f32(q2));
+}
+
+struct ComplexQF {
+    re: vec3<f32>,
+    im: vec3<f32>,
+};
+
+fn cqf_add(a: ComplexQF, b: ComplexQF) -> ComplexQF {
+    return ComplexQF(qf_add(a.re, b.re), qf_add(a.im, b.im));
+}
+
+fn cqf_sub(a: ComplexQF, b: ComplexQF) -> ComplexQF {
+    return ComplexQF(qf_sub(a.re, b.re), qf_sub(a.im, b.im));
+}
+
+fn cqf_neg(a: ComplexQF) -> ComplexQF {
+    return ComplexQF(-a.re, -a.im);
+}
+
+fn cqf_mul(a: ComplexQF, b: ComplexQF) -> ComplexQF {
+    let re = qf_sub(qf_mul(a.re, b.re), qf_mul(a.im, b.im));
+    let im = qf_add(qf_mul(a.re, b.im), qf_mul(a.im, b.re));
+    return ComplexQF(re, im);
+}
+
+fn cqf_div(a: ComplexQF, b: ComplexQF) -> ComplexQF {
+    let denom = qf_add(qf_mul(b.re, b.re), qf_mul(b.im, b.im));
+    let safe_denom = select(denom, vec3<f32>(1e-30, 0.0, 0.0), denom.x < 1e-30);
+    let num_re = qf_add(qf_mul(a.re, b.re), qf_mul(a.im, b.im));
+    let num_im = qf_sub(qf_mul(a.im, b.re), qf_mul(a.re, b.im));
+    return ComplexQF(qf_div(num_re, safe_denom), qf_div(num_im, safe_denom));
+}
+
+fn cqf_to_f32(a: ComplexQF) -> vec2<f32> {
+    return vec2<f32>(a.re.x, a.im.x);
+}
+
+fn cqf_from_f32(z: vec2<f32>) -> ComplexQF {
+    return ComplexQF(qf_from_f32(z.x), qf_from_f32(z.y));
+}
+
+struct DualComplexQF {
+    v: ComplexQF,
+    d: ComplexQF,
+};
+
+fn dcqf_const(c: ComplexQF) -> DualComplexQF {
+    return DualComplexQF(c, ComplexQF(vec3<f32>(0.0), vec3<f32>(0.0)));
+}
+
+fn dcqf_var_z(z: ComplexQF) -> DualComplexQF {
+    return DualComplexQF(z, ComplexQF(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0)));
+}
+
+fn dcqf_neg(a: DualComplexQF) -> DualComplexQF {
+    return DualComplexQF(cqf_neg(a.v), cqf_neg(a.d));
+}
+
+fn dcqf_add(a: DualComplexQF, b: DualComplexQF) -> DualComplexQF {
+    return DualComplexQF(cqf_add(a.v, b.v), cqf_add(a.d, b.d));
+}
+
+fn dcqf_sub(a: DualComplexQF, b: DualComplexQF) -> DualComplexQF {
+    return DualComplexQF(cqf_sub(a.v, b.v), cqf_sub(a.d, b.d));
+}
+
+fn dcqf_mul(a: DualComplexQF, b: DualComplexQF) -> DualComplexQF {
+    return DualComplexQF(
+        cqf_mul(a.v, b.v),
+        cqf_add(cqf_mul(a.d, b.v), cqf_mul(a.v, b.d))
+    );
+}
+
+fn dcqf_div(a: DualComplexQF, b: DualComplexQF) -> DualComplexQF {
+    let v = cqf_div(a.v, b.v);
+    let num = cqf_sub(cqf_mul(a.d, b.v), cqf_mul(a.v, b.d));
+    let den = cqf_mul(b.v, b.v);
+    return DualComplexQF(v, cqf_div(num, den));
+}
+
+fn dcqf_pow_i(a: DualComplexQF, n_in: i32) -> DualComplexQF {
+    let one = dcqf_const(ComplexQF(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0)));
+    if (n_in == 0) {
+        return one;
+    }
+    var neg = false;
+    var n = n_in;
+    if (n < 0) {
+        neg = true;
+        n = -n;
+    }
+    var res = one;
+    var base = a;
+    var k = n;
+    loop {
+        if (k <= 0) {
+            break;
+        }
+        if ((k & 1) == 1) {
+            res = dcqf_mul(res, base);
+        }
+        k = k >> 1u;
+        if (k > 0) {
+            base = dcqf_mul(base, base);
+        }
+    }
+    if (neg) {
+        return dcqf_div(one, res);
+    }
+    return res;
+}
+
+fn dcqf_to_f32(a: DualComplexQF) -> DualComplex {
+    return DualComplex(cqf_to_f32(a.v), cqf_to_f32(a.d));
+}
+
+fn dc_to_qf(a: DualComplex) -> DualComplexQF {
+    return DualComplexQF(cqf_from_f32(a.v), cqf_from_f32(a.d));
+}
+
+fn dcqf_exp(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_exp(dcqf_to_f32(a))); }
+fn dcqf_ln(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_ln(dcqf_to_f32(a))); }
+fn dcqf_pow(a: DualComplexQF, b: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_pow(dcqf_to_f32(a), dcqf_to_f32(b))); }
+fn dcqf_sqrt(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_sqrt(dcqf_to_f32(a))); }
+fn dcqf_sin(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_sin(dcqf_to_f32(a))); }
+fn dcqf_cos(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_cos(dcqf_to_f32(a))); }
+fn dcqf_tan(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_tan(dcqf_to_f32(a))); }
+fn dcqf_asin(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_asin(dcqf_to_f32(a))); }
+fn dcqf_acos(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_acos(dcqf_to_f32(a))); }
+fn dcqf_atan(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_atan(dcqf_to_f32(a))); }
+fn dcqf_sinh(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_sinh(dcqf_to_f32(a))); }
+fn dcqf_cosh(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_cosh(dcqf_to_f32(a))); }
+fn dcqf_tanh(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_tanh(dcqf_to_f32(a))); }
+fn dcqf_asinh(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_asinh(dcqf_to_f32(a))); }
+fn dcqf_acosh(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_acosh(dcqf_to_f32(a))); }
+fn dcqf_atanh(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_atanh(dcqf_to_f32(a))); }
 "#;
 
 const WGSL_MAIN: &str = r#"
@@ -649,7 +916,7 @@ fn is_bad_f32(x: f32) -> bool {
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let max_iter = u.params_u.x;
     let domain_mode = u.params_u.z == 1u;
-    let use_df64 = u.params_u.w == 1u;
+    let prec_mode = u.params_u.w;
 
     let aspect = u.view.z;
     let damp = vec2<f32>(u.view.w, u.extra_c.z);
@@ -677,7 +944,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var orbit_accum = 0.0;
     var final_z = vec2<f32>(0.0, 0.0);
 
-    if (!use_df64) {
+    if (prec_mode == 0u) {
         let half_h = u.view.x;
         let offset = vec2<f32>(in.uv.x * aspect * half_h, in.uv.y * half_h);
         var z = vec2<f32>(u.center.x, u.center.z) + offset;
@@ -711,7 +978,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 smooth_iter = f32(i) + frac;
                 if (prev_step2 < 0.25 && step2 > 1e-30) {
                     conv_order = clamp(log(step2) / log(prev_step2), 1.0, 2.0);
-                } else {
+                } else if (prec_mode == 1u) {
                     conv_order = 2.0;
                 }
                 final_z = z - c_mul(damp, step);
@@ -722,7 +989,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             z = z - c_mul(damp, step);
             prev_step2 = step2;
         }
-    } else {
+    } else if (prec_mode == 1u) {
         let half_h_df = vec2<f32>(u.view.x, u.view.y);
         let half_w_df = df_mul(half_h_df, df_from_f32(aspect));
         let ox = df_mul(half_w_df, df_from_f32(in.uv.x));
@@ -767,7 +1034,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 smooth_iter = f32(i) + frac;
                 if (prev_step2 < 0.25 && step2 > 1e-30) {
                     conv_order = clamp(log(step2) / log(prev_step2), 1.0, 2.0);
-                } else {
+                } else if (prec_mode == 1u) {
                     conv_order = 2.0;
                 }
                 let damped = cdf_mul(step, cdf_from_f32(damp));
@@ -779,6 +1046,64 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
             let damped = cdf_mul(step, cdf_from_f32(damp));
             z = cdf_sub(z, damped);
+            prev_step2 = step2;
+        }
+    } else {
+        let half_h_qf = vec3<f32>(u.view.x, u.view.y, u.qf_lo.z);
+        let half_w_qf = qf_mul(half_h_qf, qf_from_f32(aspect));
+        let ox = qf_mul(half_w_qf, qf_from_f32(in.uv.x));
+        let oy = qf_mul(half_h_qf, qf_from_f32(in.uv.y));
+        var z = ComplexQF(
+            qf_add(vec3<f32>(u.center.x, u.center.y, u.qf_lo.x), ox),
+            qf_add(vec3<f32>(u.center.z, u.center.w, u.qf_lo.y), oy)
+        );
+        var prev_step2 = 1e12;
+
+        for (var i: u32 = 0u; i < max_iter; i = i + 1u) {
+            let res = eval_f_df_qf96(z);
+            let vx = res.v.re.x;
+            let vy = res.v.im.x;
+            let dx = res.d.re.x;
+            let dy = res.d.im.x;
+            if (is_bad_f32(vx) || is_bad_f32(vy) || is_bad_f32(dx) || is_bad_f32(dy)) {
+                break;
+            }
+            let df2 = dx * dx + dy * dy;
+            if (df2 < 1e-26) {
+                break;
+            }
+            let step = cqf_div(res.v, res.d);
+            let sx = step.re.x;
+            let sy = step.im.x;
+            let step2 = sx * sx + sy * sy;
+            let f2 = vx * vx + vy * vy;
+
+            if (step2 < tol2 && f2 < max(tol2 * 100.0, 1e-10)) {
+                var frac = 0.0;
+                if (prev_step2 > step2 && step2 > 0.0) {
+                    let log_tol = log(tol2);
+                    let log_prev = log(prev_step2);
+                    let log_curr = log(step2);
+                    let denom = log_curr - log_prev;
+                    if (abs(denom) > 1e-6) {
+                        frac = clamp((log_tol - log_prev) / denom, 0.0, 1.0);
+                    }
+                }
+                smooth_iter = f32(i) + frac;
+                if (prev_step2 < 0.25 && step2 > 1e-30) {
+                    conv_order = clamp(log(step2) / log(prev_step2), 1.0, 2.0);
+                } else {
+                    conv_order = 2.0;
+                }
+                let damped = cqf_mul(step, cqf_from_f32(damp));
+                let z_end = cqf_sub(z, damped);
+                final_z = cqf_to_f32(z_end);
+                converged = true;
+                break;
+            }
+
+            let damped = cqf_mul(step, cqf_from_f32(damp));
+            z = cqf_sub(z, damped);
             prev_step2 = step2;
         }
     }
@@ -815,6 +1140,7 @@ mod tests {
         assert!(wgsl.contains("dc_pow_i("));
         assert!(wgsl.contains("orbit_phase"));
         assert!(wgsl.contains("conv_order"));
+        assert!(wgsl.contains("eval_f_df_qf96"));
         assert!(wgsl.contains("domain_mode"));
     }
 }

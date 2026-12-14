@@ -1,4 +1,4 @@
-use crate::camera::Camera2D;
+use crate::camera::{split_dd_to_3xf32, Camera2D};
 use crate::export::export_fractal_png;
 use crate::expr::{parse_expr, Expr};
 use crate::orbit::{compute_newton_orbit, OrbitResult};
@@ -48,6 +48,7 @@ enum PrecisionMode {
     Auto,
     FastF32,
     DeepDf64,
+    DeepQf96,
 }
 
 pub struct NewtonFractalApp {
@@ -204,19 +205,19 @@ impl NewtonFractalApp {
             return;
         };
 
-        let (cx_hi, cx_lo) = Self::split_f64(self.camera.center_x);
-        let (cy_hi, cy_lo) = Self::split_f64(self.camera.center_y);
-        let (hh_hi, hh_lo) = Self::split_f64(self.camera.half_height);
-        let use_df64 = self.use_df64();
+        let [cx0, cx1, cx2] = split_dd_to_3xf32((self.camera.center_x, self.camera.center_x_lo));
+        let [cy0, cy1, cy2] = split_dd_to_3xf32((self.camera.center_y, self.camera.center_y_lo));
+        let [hh0, hh1, hh2] = split_dd_to_3xf32((self.camera.half_height, 0.0));
+        let prec_code = self.precision_code();
 
         let fractal_uniforms = FractalUniforms {
-            center: [cx_hi, cx_lo, cy_hi, cy_lo],
-            view: [hh_hi, hh_lo, width as f32 / height as f32, self.damping_re],
+            center: [cx0, cx1, cy0, cy1],
+            view: [hh0, hh1, width as f32 / height as f32, self.damping_re],
             params_u: [
                 self.max_iterations,
                 0,
                 u32::from(self.domain_coloring),
-                u32::from(use_df64),
+                prec_code,
             ],
             params_f: [
                 10.0_f32.powf(self.tolerance_exp),
@@ -225,6 +226,7 @@ impl NewtonFractalApp {
                 0.0,
             ],
             extra_c: [self.param_c_re, self.param_c_im, self.damping_im, 0.0],
+            qf_lo: [cx2, cy2, hh2, 0.0],
         };
 
         let lighting_uniforms = LightingUniforms {
@@ -266,17 +268,21 @@ impl NewtonFractalApp {
         }
     }
 
-    fn split_f64(val: f64) -> (f32, f32) {
-        let hi = val as f32;
-        let lo = (val - f64::from(hi)) as f32;
-        (hi, lo)
-    }
-
-    fn use_df64(&self) -> bool {
+    fn precision_code(&self) -> u32 {
         match self.precision_mode {
-            PrecisionMode::Auto => self.camera.zoom_factor() >= 5_000.0,
-            PrecisionMode::FastF32 => false,
-            PrecisionMode::DeepDf64 => true,
+            PrecisionMode::Auto => {
+                let z = self.camera.zoom_factor();
+                if z >= 1e11 {
+                    2
+                } else if z >= 5_000.0 {
+                    1
+                } else {
+                    0
+                }
+            }
+            PrecisionMode::FastF32 => 0,
+            PrecisionMode::DeepDf64 => 1,
+            PrecisionMode::DeepQf96 => 2,
         }
     }
 
@@ -475,20 +481,22 @@ impl eframe::App for NewtonFractalApp {
                 let target_w = ((rect.width() * ppp * res_scale).round() as u32).max(1);
                 let target_h = ((rect.height() * ppp * res_scale).round() as u32).max(1);
 
-                let (cx_hi, cx_lo) = Self::split_f64(self.camera.center_x);
-                let (cy_hi, cy_lo) = Self::split_f64(self.camera.center_y);
-                let (hh_hi, hh_lo) = Self::split_f64(self.camera.half_height);
+                let [cx0, cx1, cx2] =
+                    split_dd_to_3xf32((self.camera.center_x, self.camera.center_x_lo));
+                let [cy0, cy1, cy2] =
+                    split_dd_to_3xf32((self.camera.center_y, self.camera.center_y_lo));
+                let [hh0, hh1, hh2] = split_dd_to_3xf32((self.camera.half_height, 0.0));
                 let aspect = rect.width() / rect.height().max(1.0);
-                let use_df64 = self.use_df64();
+                let prec_code = self.precision_code();
 
                 let uniforms = FractalUniforms {
-                    center: [cx_hi, cx_lo, cy_hi, cy_lo],
-                    view: [hh_hi, hh_lo, aspect, self.damping_re],
+                    center: [cx0, cx1, cy0, cy1],
+                    view: [hh0, hh1, aspect, self.damping_re],
                     params_u: [
                         self.max_iterations,
                         0,
                         u32::from(self.domain_coloring),
-                        u32::from(use_df64),
+                        prec_code,
                     ],
                     params_f: [
                         10.0_f32.powf(self.tolerance_exp),
@@ -497,6 +505,7 @@ impl eframe::App for NewtonFractalApp {
                         0.0,
                     ],
                     extra_c: [self.param_c_re, self.param_c_im, self.damping_im, 0.0],
+                    qf_lo: [cx2, cy2, hh2, 0.0],
                 };
 
                 let lighting_uniforms = LightingUniforms {
@@ -522,7 +531,7 @@ impl eframe::App for NewtonFractalApp {
 
                 let (tile_grid, tiles_per_frame) = if is_interacting {
                     (1, 1)
-                } else if use_df64 || self.max_iterations > 128 {
+                } else if prec_code > 0 || self.max_iterations > 128 {
                     (4, 1)
                 } else {
                     (4, 2)
@@ -655,14 +664,18 @@ impl eframe::App for NewtonFractalApp {
                 }
 
                 // Bottom-right render status badge
+                let prec_label = match prec_code {
+                    2 => "qf96",
+                    1 => "df64",
+                    _ => "f32",
+                };
                 let badge_text = format!(
-                    "{target_w}x{target_h} | {} | {}",
+                    "{target_w}x{target_h} | {} | {prec_label}",
                     if is_interacting {
                         "Interactive"
                     } else {
                         "Hi-Res"
-                    },
-                    if use_df64 { "df64" } else { "f32" }
+                    }
                 );
                 ui.painter().text(
                     rect.right_bottom() - egui::vec2(14.0, 12.0),
@@ -963,6 +976,7 @@ impl eframe::App for NewtonFractalApp {
                     ui.selectable_value(&mut self.precision_mode, PrecisionMode::Auto, "Auto");
                     ui.selectable_value(&mut self.precision_mode, PrecisionMode::FastF32, "f32");
                     ui.selectable_value(&mut self.precision_mode, PrecisionMode::DeepDf64, "df64");
+                    ui.selectable_value(&mut self.precision_mode, PrecisionMode::DeepQf96, "qf96");
                 });
                 ui.checkbox(&mut self.aa_enabled, "Smooth Edges (4x AA when idle)");
                 ui.add_space(4.0);
