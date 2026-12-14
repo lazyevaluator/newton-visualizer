@@ -7,6 +7,8 @@ pub enum Expr {
     Const(f64, f64),
     /// The complex variable `z`.
     VarZ,
+    /// Interactive complex parameter `c`.
+    VarC,
     /// Unary negation `-x`.
     Neg(Box<Expr>),
     /// Binary operation.
@@ -29,9 +31,15 @@ pub enum FuncName {
     Sin,
     Cos,
     Tan,
+    Asin,
+    Acos,
+    Atan,
     Sinh,
     Cosh,
     Tanh,
+    Asinh,
+    Acosh,
+    Atanh,
     Exp,
     Ln,
     Sqrt,
@@ -176,7 +184,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
 }
 
 fn is_constant_or_var(ident: &str) -> bool {
-    matches!(ident, "z" | "i" | "j" | "pi" | "e")
+    matches!(ident, "z" | "c" | "i" | "j" | "pi" | "e")
 }
 
 struct Parser {
@@ -352,9 +360,15 @@ impl Parser {
                         "sin" => FuncName::Sin,
                         "cos" => FuncName::Cos,
                         "tan" => FuncName::Tan,
+                        "asin" => FuncName::Asin,
+                        "acos" => FuncName::Acos,
+                        "atan" => FuncName::Atan,
                         "sinh" => FuncName::Sinh,
                         "cosh" => FuncName::Cosh,
                         "tanh" => FuncName::Tanh,
+                        "asinh" => FuncName::Asinh,
+                        "acosh" => FuncName::Acosh,
+                        "atanh" => FuncName::Atanh,
                         "exp" => FuncName::Exp,
                         "ln" | "log" => FuncName::Ln,
                         "sqrt" => FuncName::Sqrt,
@@ -384,6 +398,7 @@ impl Parser {
                     self.pos += 1;
                     match name.as_str() {
                         "z" => Ok(Expr::VarZ),
+                        "c" => Ok(Expr::VarC),
                         "i" | "j" => Ok(Expr::Const(0.0, 1.0)),
                         "pi" => Ok(Expr::Const(std::f64::consts::PI, 0.0)),
                         "e" => Ok(Expr::Const(std::f64::consts::E, 0.0)),
@@ -489,5 +504,11 @@ mod tests {
     fn rejects_unknown_function() {
         let err = parse_expr("foo(z)").unwrap_err();
         assert!(err.message.contains("Unknown function"));
+    }
+
+    #[test]
+    fn parses_param_c_and_inverse_trig() {
+        let expr = parse_expr("asin(z) + atanh(z) - c").unwrap();
+        assert!(matches!(expr, Expr::Binary(BinOp::Sub, _, _)));
     }
 }

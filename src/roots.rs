@@ -116,33 +116,60 @@ fn pow_poly(base: &[C64], exp: u32) -> Option<Vec<C64>> {
     Some(res)
 }
 
-/// Extracts polynomial coefficients `c_0 + c_1 z + ... + c_d z^d` if `expr` is a polynomial.
-/// Returns `None` for transcendental/non-polynomial expressions (which may have infinitely many roots).
-fn extract_polynomial(expr: &Expr) -> Option<Vec<C64>> {
+fn is_zero_poly(p: &[C64]) -> bool {
+    p.len() == 1 && p[0].abs2() < 1e-24
+}
+
+/// Extracts a rational function `P(z) / Q(z)` if `expr` is built from polynomial/rational ops.
+/// Returns `None` for transcendental/non-rational expressions.
+fn extract_rational(expr: &Expr, c_param: C64) -> Option<(Vec<C64>, Vec<C64>)> {
     match expr {
-        Expr::Const(re, im) => Some(vec![C64::new(*re, *im)]),
-        Expr::VarZ => Some(vec![C64::ZERO, C64::ONE]),
+        Expr::Const(re, im) => Some((vec![C64::new(*re, *im)], vec![C64::ONE])),
+        Expr::VarZ => Some((vec![C64::ZERO, C64::ONE], vec![C64::ONE])),
+        Expr::VarC => Some((vec![c_param], vec![C64::ONE])),
         Expr::Neg(inner) => {
-            let p = extract_polynomial(inner)?;
-            Some(p.into_iter().map(C64::neg).collect())
+            let (p, q) = extract_rational(inner, c_param)?;
+            Some((p.into_iter().map(C64::neg).collect(), q))
         }
         Expr::Binary(op, lhs, rhs) => match op {
-            BinOp::Add => Some(add_poly(&extract_polynomial(lhs)?, &extract_polynomial(rhs)?)),
-            BinOp::Sub => Some(sub_poly(&extract_polynomial(lhs)?, &extract_polynomial(rhs)?)),
-            BinOp::Mul => mul_poly(&extract_polynomial(lhs)?, &extract_polynomial(rhs)?),
+            BinOp::Add => {
+                let (p1, q1) = extract_rational(lhs, c_param)?;
+                let (p2, q2) = extract_rational(rhs, c_param)?;
+                let num = add_poly(&mul_poly(&p1, &q2)?, &mul_poly(&p2, &q1)?);
+                let den = mul_poly(&q1, &q2)?;
+                Some((num, den))
+            }
+            BinOp::Sub => {
+                let (p1, q1) = extract_rational(lhs, c_param)?;
+                let (p2, q2) = extract_rational(rhs, c_param)?;
+                let num = sub_poly(&mul_poly(&p1, &q2)?, &mul_poly(&p2, &q1)?);
+                let den = mul_poly(&q1, &q2)?;
+                Some((num, den))
+            }
+            BinOp::Mul => {
+                let (p1, q1) = extract_rational(lhs, c_param)?;
+                let (p2, q2) = extract_rational(rhs, c_param)?;
+                Some((mul_poly(&p1, &p2)?, mul_poly(&q1, &q2)?))
+            }
             BinOp::Div => {
-                let p = extract_polynomial(lhs)?;
-                let q = extract_polynomial(rhs)?;
-                if q.len() != 1 || q[0].abs2() < 1e-24 {
+                let (p1, q1) = extract_rational(lhs, c_param)?;
+                let (p2, q2) = extract_rational(rhs, c_param)?;
+                if is_zero_poly(&p2) {
                     return None;
                 }
-                Some(p.into_iter().map(|c| c.div(q[0])).collect())
+                Some((mul_poly(&p1, &q2)?, mul_poly(&q1, &p2)?))
             }
             BinOp::Pow => {
                 if let Expr::Const(re, im) = rhs.as_ref() {
-                    if im.abs() < 1e-12 && re.fract().abs() < 1e-12 && *re >= 0.0 && *re <= 32.0 {
-                        let base = extract_polynomial(lhs)?;
-                        return pow_poly(&base, *re as u32);
+                    if im.abs() < 1e-12 && re.fract().abs() < 1e-12 && re.abs() <= 32.0 {
+                        let (p, q) = extract_rational(lhs, c_param)?;
+                        let n = *re as i32;
+                        if n >= 0 {
+                            return Some((pow_poly(&p, n as u32)?, pow_poly(&q, n as u32)?));
+                        } else if !is_zero_poly(&p) {
+                            let k = (-n) as u32;
+                            return Some((pow_poly(&q, k)?, pow_poly(&p, k)?));
+                        }
                     }
                 }
                 None
@@ -162,12 +189,12 @@ fn eval_poly_and_deriv(coeffs: &[C64], z: C64) -> (C64, C64) {
     (val, deriv)
 }
 
-/// Finds all distinct roots of `expr` when it is a non-constant polynomial (guaranteed finitely many roots).
-/// Returns `None` if `expr` is not a polynomial or is constant.
-pub fn find_finite_roots(expr: &Expr) -> Option<Vec<(f64, f64)>> {
-    let mut coeffs = extract_polynomial(expr)?;
+/// Finds all distinct roots of `expr` when it is a non-constant polynomial or rational function.
+/// Returns `None` if `expr` is transcendental or constant.
+pub fn find_finite_roots(expr: &Expr, c_param: (f64, f64)) -> Option<Vec<(f64, f64)>> {
+    let (mut coeffs, denom) = extract_rational(expr, C64::new(c_param.0, c_param.1))?;
     trim_poly(&mut coeffs);
-    if coeffs.len() <= 1 {
+    if coeffs.len() <= 1 || is_zero_poly(&denom) {
         return None;
     }
 
@@ -182,13 +209,11 @@ pub fn find_finite_roots(expr: &Expr) -> Option<Vec<(f64, f64)>> {
 
     let deg = coeffs.len() - 1;
     if deg >= 1 {
-        // Normalize to monic polynomial.
         let lead = coeffs[deg];
         for c in &mut coeffs {
             *c = c.div(lead);
         }
 
-        // Cauchy bound for initial circle radius.
         let max_coeff = coeffs[..deg].iter().map(|c| c.abs()).fold(0.0_f64, f64::max);
         let radius = (1.0 + max_coeff).max(1.0);
 
@@ -199,7 +224,6 @@ pub fn find_finite_roots(expr: &Expr) -> Option<Vec<(f64, f64)>> {
             })
             .collect();
 
-        // Aberth-Ehrlich iterations.
         for _ in 0..160 {
             let mut max_step = 0.0_f64;
             for k in 0..deg {
@@ -218,8 +242,8 @@ pub fn find_finite_roots(expr: &Expr) -> Option<Vec<(f64, f64)>> {
                         }
                     }
                 }
-                let denom = C64::ONE.sub(w.mul(sum_inv));
-                let step = w.div(denom);
+                let denom_ab = C64::ONE.sub(w.mul(sum_inv));
+                let step = w.div(denom_ab);
                 z_vals[k] = zk.sub(step);
                 max_step = max_step.max(step.abs());
             }
@@ -236,9 +260,13 @@ pub fn find_finite_roots(expr: &Expr) -> Option<Vec<(f64, f64)>> {
         }
     }
 
-    // Deduplicate multiple roots so overlapping dots are merged.
+    // Exclude poles/cancelled roots where Q(z) == 0, and deduplicate.
     let mut unique: Vec<(f64, f64)> = Vec::new();
     for r in roots {
+        let (q_val, _) = eval_poly_and_deriv(&denom, r);
+        if q_val.abs() < 1e-4 {
+            continue;
+        }
         if !unique
             .iter()
             .any(|&(ux, uy)| (r.re - ux).hypot(r.im - uy) < 1e-3)
@@ -258,7 +286,7 @@ mod tests {
     #[test]
     fn finds_cube_roots_of_unity() {
         let expr = parse_expr("z^3 - 1").unwrap();
-        let roots = find_finite_roots(&expr).unwrap();
+        let roots = find_finite_roots(&expr, (1.0, 0.0)).unwrap();
         assert_eq!(roots.len(), 3);
         for (re, im) in roots {
             let z = C64::new(re, im);
@@ -271,7 +299,7 @@ mod tests {
     #[test]
     fn merges_multiple_roots() {
         let expr = parse_expr("(z - 1)^2 * (z + 1)").unwrap();
-        let roots = find_finite_roots(&expr).unwrap();
+        let roots = find_finite_roots(&expr, (1.0, 0.0)).unwrap();
         assert_eq!(roots.len(), 2);
         assert!(roots.iter().any(|&(x, y)| (x - 1.0).hypot(y) < 1e-3));
         assert!(roots.iter().any(|&(x, y)| (x + 1.0).hypot(y) < 1e-3));
@@ -280,15 +308,31 @@ mod tests {
     #[test]
     fn finds_zero_root_with_multiplicity() {
         let expr = parse_expr("z^4 - z^2").unwrap();
-        let roots = find_finite_roots(&expr).unwrap();
+        let roots = find_finite_roots(&expr, (1.0, 0.0)).unwrap();
         assert_eq!(roots.len(), 3);
         assert!(roots.iter().any(|&(x, y)| x.hypot(y) < 1e-6));
     }
 
     #[test]
+    fn rational_function_excludes_poles() {
+        let expr = parse_expr("(z^2 - 1) / (z - 1)").unwrap();
+        let roots = find_finite_roots(&expr, (1.0, 0.0)).unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!((roots[0].0 + 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parametric_c_updates_roots() {
+        let expr = parse_expr("z^2 - c").unwrap();
+        let roots = find_finite_roots(&expr, (-4.0, 0.0)).unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!(roots.iter().any(|&(x, y)| x.abs() < 1e-4 && (y - 2.0).abs() < 1e-4));
+    }
+
+    #[test]
     fn returns_none_for_transcendental_functions() {
-        assert!(find_finite_roots(&parse_expr("sin(z)").unwrap()).is_none());
-        assert!(find_finite_roots(&parse_expr("exp(z) - 1").unwrap()).is_none());
-        assert!(find_finite_roots(&parse_expr("z^4 + 0.5*sin(z) - 1").unwrap()).is_none());
+        assert!(find_finite_roots(&parse_expr("sin(z)").unwrap(), (1.0, 0.0)).is_none());
+        assert!(find_finite_roots(&parse_expr("exp(z) - 1").unwrap(), (1.0, 0.0)).is_none());
+        assert!(find_finite_roots(&parse_expr("z^4 + 0.5*sin(z) - 1").unwrap(), (1.0, 0.0)).is_none());
     }
 }

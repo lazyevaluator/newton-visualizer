@@ -41,6 +41,9 @@ fn emit_f32_expr(expr: &Expr, out: &mut String, next_id: &mut usize) -> String {
         Expr::VarZ => {
             let _ = writeln!(out, "    let {var} = dc_var_z(z);");
         }
+        Expr::VarC => {
+            let _ = writeln!(out, "    let {var} = dc_const(vec2<f32>(u.extra_c.x, u.extra_c.y));");
+        }
         Expr::Neg(inner) => {
             let a = emit_f32_expr(inner, out, next_id);
             let _ = writeln!(out, "    let {var} = dc_neg({a});");
@@ -73,9 +76,15 @@ fn emit_f32_expr(expr: &Expr, out: &mut String, next_id: &mut usize) -> String {
                 FuncName::Sin => "dc_sin",
                 FuncName::Cos => "dc_cos",
                 FuncName::Tan => "dc_tan",
+                FuncName::Asin => "dc_asin",
+                FuncName::Acos => "dc_acos",
+                FuncName::Atan => "dc_atan",
                 FuncName::Sinh => "dc_sinh",
                 FuncName::Cosh => "dc_cosh",
                 FuncName::Tanh => "dc_tanh",
+                FuncName::Asinh => "dc_asinh",
+                FuncName::Acosh => "dc_acosh",
+                FuncName::Atanh => "dc_atanh",
                 FuncName::Exp => "dc_exp",
                 FuncName::Ln => "dc_ln",
                 FuncName::Sqrt => "dc_sqrt",
@@ -110,6 +119,12 @@ fn emit_df64_expr(expr: &Expr, out: &mut String, next_id: &mut usize) -> String 
         Expr::VarZ => {
             let _ = writeln!(out, "    let {var} = dcdf_var_z(z);");
         }
+        Expr::VarC => {
+            let _ = writeln!(
+                out,
+                "    let {var} = dcdf_const(cdf_from_f32(vec2<f32>(u.extra_c.x, u.extra_c.y)));"
+            );
+        }
         Expr::Neg(inner) => {
             let a = emit_df64_expr(inner, out, next_id);
             let _ = writeln!(out, "    let {var} = dcdf_neg({a});");
@@ -142,9 +157,15 @@ fn emit_df64_expr(expr: &Expr, out: &mut String, next_id: &mut usize) -> String 
                 FuncName::Sin => "dcdf_sin",
                 FuncName::Cos => "dcdf_cos",
                 FuncName::Tan => "dcdf_tan",
+                FuncName::Asin => "dcdf_asin",
+                FuncName::Acos => "dcdf_acos",
+                FuncName::Atan => "dcdf_atan",
                 FuncName::Sinh => "dcdf_sinh",
                 FuncName::Cosh => "dcdf_cosh",
                 FuncName::Tanh => "dcdf_tanh",
+                FuncName::Asinh => "dcdf_asinh",
+                FuncName::Acosh => "dcdf_acosh",
+                FuncName::Atanh => "dcdf_atanh",
                 FuncName::Exp => "dcdf_exp",
                 FuncName::Ln => "dcdf_ln",
                 FuncName::Sqrt => "dcdf_sqrt",
@@ -166,6 +187,8 @@ struct Uniforms {
     params_u: vec4<u32>,
     // (tolerance, width, height, glow)
     params_f: vec4<f32>,
+    // (c_re, c_im, damp_im, _pad)
+    extra_c: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -382,6 +405,48 @@ fn dc_tanh(a: DualComplex) -> DualComplex {
     return DualComplex(tv, c_mul(sech2, a.d));
 }
 
+fn dc_asinh(a: DualComplex) -> DualComplex {
+    let z2 = c_mul(a.v, a.v);
+    let root = c_sqrt(vec2<f32>(1.0, 0.0) + z2);
+    let val = c_ln(a.v + root);
+    return DualComplex(val, c_div(a.d, root));
+}
+
+fn dc_acosh(a: DualComplex) -> DualComplex {
+    let r1 = c_sqrt(a.v - vec2<f32>(1.0, 0.0));
+    let r2 = c_sqrt(a.v + vec2<f32>(1.0, 0.0));
+    let root = c_mul(r1, r2);
+    let val = c_ln(a.v + root);
+    return DualComplex(val, c_div(a.d, root));
+}
+
+fn dc_atanh(a: DualComplex) -> DualComplex {
+    let one = vec2<f32>(1.0, 0.0);
+    let val = 0.5 * c_ln(c_div(one + a.v, one - a.v));
+    return DualComplex(val, c_div(a.d, one - c_mul(a.v, a.v)));
+}
+
+fn dc_asin(a: DualComplex) -> DualComplex {
+    let iz = vec2<f32>(-a.v.y, a.v.x);
+    let asinh_iz = c_ln(iz + c_sqrt(vec2<f32>(1.0, 0.0) + c_mul(iz, iz)));
+    let val = vec2<f32>(asinh_iz.y, -asinh_iz.x);
+    let root = c_sqrt(vec2<f32>(1.0, 0.0) - c_mul(a.v, a.v));
+    return DualComplex(val, c_div(a.d, root));
+}
+
+fn dc_acos(a: DualComplex) -> DualComplex {
+    let s = dc_asin(a);
+    return DualComplex(vec2<f32>(1.5707963, 0.0) - s.v, -s.d);
+}
+
+fn dc_atan(a: DualComplex) -> DualComplex {
+    let one = vec2<f32>(1.0, 0.0);
+    let iz = vec2<f32>(-a.v.y, a.v.x);
+    let atanh_iz = 0.5 * c_ln(c_div(one + iz, one - iz));
+    let val = vec2<f32>(atanh_iz.y, -atanh_iz.x);
+    return DualComplex(val, c_div(a.d, one + c_mul(a.v, a.v)));
+}
+
 // ---------------- Double-Float (df64) Arithmetic ----------------
 
 fn df_from_f32(a: f32) -> vec2<f32> {
@@ -567,6 +632,12 @@ fn dcdf_tan(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_tan(dcdf_to_
 fn dcdf_sinh(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_sinh(dcdf_to_f32(a))); }
 fn dcdf_cosh(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_cosh(dcdf_to_f32(a))); }
 fn dcdf_tanh(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_tanh(dcdf_to_f32(a))); }
+fn dcdf_asin(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_asin(dcdf_to_f32(a))); }
+fn dcdf_acos(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_acos(dcdf_to_f32(a))); }
+fn dcdf_atan(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_atan(dcdf_to_f32(a))); }
+fn dcdf_asinh(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_asinh(dcdf_to_f32(a))); }
+fn dcdf_acosh(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_acosh(dcdf_to_f32(a))); }
+fn dcdf_atanh(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_atanh(dcdf_to_f32(a))); }
 "#;
 
 const WGSL_MAIN: &str = r#"
@@ -581,7 +652,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let use_df64 = u.params_u.w == 1u;
 
     let aspect = u.view.z;
-    let damping = u.view.w;
+    let damp = vec2<f32>(u.view.w, u.extra_c.z);
     let tol = u.params_f.x;
     let tol2 = tol * tol;
 
@@ -628,12 +699,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 } else {
                     conv_order = 2.0;
                 }
-                final_z = z - damping * step;
+                final_z = z - c_mul(damp, step);
                 converged = true;
                 break;
             }
 
-            z = z - damping * step;
+            z = z - c_mul(damp, step);
             prev_step2 = step2;
         }
     } else {
@@ -684,20 +755,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 } else {
                     conv_order = 2.0;
                 }
-                let damped = ComplexDF(
-                    df_mul(step.re, df_from_f32(damping)),
-                    df_mul(step.im, df_from_f32(damping))
-                );
+                let damped = cdf_mul(step, cdf_from_f32(damp));
                 let z_end = cdf_sub(z, damped);
                 final_z = cdf_to_f32(z_end);
                 converged = true;
                 break;
             }
 
-            let damped = ComplexDF(
-                df_mul(step.re, df_from_f32(damping)),
-                df_mul(step.im, df_from_f32(damping))
-            );
+            let damped = cdf_mul(step, cdf_from_f32(damp));
             z = cdf_sub(z, damped);
             prev_step2 = step2;
         }

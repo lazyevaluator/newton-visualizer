@@ -14,6 +14,8 @@ pub struct FractalUniforms {
     pub params_u: [u32; 4],
     /// (tolerance, width, height, glow)
     pub params_f: [f32; 4],
+    /// (c_re, c_im, damp_im, _pad)
+    pub extra_c: [f32; 4],
 }
 
 #[repr(C)]
@@ -702,7 +704,7 @@ mod tests {
 
     #[test]
     fn uniforms_match_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<FractalUniforms>(), 64);
+        assert_eq!(std::mem::size_of::<FractalUniforms>(), 80);
         assert_eq!(std::mem::size_of::<LightingUniforms>(), 48);
     }
 }

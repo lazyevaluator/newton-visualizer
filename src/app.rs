@@ -13,9 +13,11 @@ use std::time::{Duration, Instant};
 
 const PRESETS: &[(&str, &str)] = &[
     ("z³ - 1", "z^3 - 1"),
+    ("z³ - c", "z^3 - c"),
     ("z⁵ - 1", "z^5 - 1"),
-    ("z³ - 2z + 2", "z^3 - 2*z + 2"),
+    ("(z²-1)/(z-2)", "(z^2 - 1)/(z - 2)"),
     ("sin(z)", "sin(z)"),
+    ("asin(z)", "asin(z)"),
     ("cos(z) - z", "cos(z) - z"),
     ("exp(z) - 1", "exp(z) - 1"),
     ("sin(exp(z)) - 1", "sin(exp(z)) - 1"),
@@ -59,7 +61,10 @@ pub struct NewtonFractalApp {
     // Fractal parameters
     max_iterations: u32,
     tolerance_exp: f32,
-    damping: f32,
+    damping_re: f32,
+    damping_im: f32,
+    param_c_re: f32,
+    param_c_im: f32,
     palette_id: u32,
     band_strength: f32,
     basin_glow: f32,
@@ -103,7 +108,7 @@ impl NewtonFractalApp {
         let default_fn = "z^3 - 1";
         let expr = parse_expr(default_fn).expect("default function must parse");
         let wgsl = generate_wgsl(&expr);
-        let finite_roots = find_finite_roots(&expr);
+        let finite_roots = find_finite_roots(&expr, (1.0, 0.0));
 
         Self {
             function_input: default_fn.to_owned(),
@@ -115,7 +120,10 @@ impl NewtonFractalApp {
             camera: Camera2D::default(),
             max_iterations: 64,
             tolerance_exp: -5.0,
-            damping: 1.0,
+            damping_re: 1.0,
+            damping_im: 0.0,
+            param_c_re: 1.0,
+            param_c_im: 0.0,
             palette_id: 0,
             band_strength: 0.0,
             basin_glow: 0.0,
@@ -145,7 +153,8 @@ impl NewtonFractalApp {
                 self.parse_error = None;
                 self.wgsl_source = Arc::new(generate_wgsl(&expr));
                 self.shader_version = self.shader_version.wrapping_add(1);
-                self.finite_roots = find_finite_roots(&expr);
+                self.finite_roots =
+                    find_finite_roots(&expr, (self.param_c_re as f64, self.param_c_im as f64));
                 self.mark_interaction();
             }
             Err(err) => {
@@ -266,7 +275,7 @@ impl eframe::App for NewtonFractalApp {
 
                 let uniforms = FractalUniforms {
                     center: [cx_hi, cx_lo, cy_hi, cy_lo],
-                    view: [hh_hi, hh_lo, aspect, self.damping],
+                    view: [hh_hi, hh_lo, aspect, self.damping_re],
                     params_u: [
                         self.max_iterations,
                         0,
@@ -279,6 +288,7 @@ impl eframe::App for NewtonFractalApp {
                         target_h as f32,
                         0.0,
                     ],
+                    extra_c: [self.param_c_re, self.param_c_im, self.damping_im, 0.0],
                 };
 
                 let lighting_uniforms = LightingUniforms {
@@ -440,7 +450,29 @@ impl eframe::App for NewtonFractalApp {
                 if let Some(err) = &self.parse_error {
                     ui.colored_label(egui::Color32::from_rgb(190, 25, 25), err);
                 } else {
-                    ui.small("z, i, pi, e, + - * / ^, sin, cos, tan, sinh, cosh, exp, ln, sqrt");
+                    ui.small("z, c, i, pi, e, + - * / ^, sin/cos/tan/asin/acos/atan, sinh/cosh/tanh/asinh/acosh/atanh, exp, ln, sqrt");
+                }
+                ui.add_space(4.0);
+                let c_changed_re = ui
+                    .add(
+                        egui::Slider::new(&mut self.param_c_re, -2.0..=2.0)
+                            .step_by(0.02)
+                            .text("c.re"),
+                    )
+                    .changed();
+                let c_changed_im = ui
+                    .add(
+                        egui::Slider::new(&mut self.param_c_im, -2.0..=2.0)
+                            .step_by(0.02)
+                            .text("c.im"),
+                    )
+                    .changed();
+                if c_changed_re || c_changed_im {
+                    if let Ok(expr) = parse_expr(&self.function_input) {
+                        self.finite_roots =
+                            find_finite_roots(&expr, (self.param_c_re as f64, self.param_c_im as f64));
+                    }
+                    self.mark_interaction();
                 }
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -566,9 +598,19 @@ impl eframe::App for NewtonFractalApp {
                 }
                 if ui
                     .add(
-                        egui::Slider::new(&mut self.damping, 0.1..=2.0)
+                        egui::Slider::new(&mut self.damping_re, 0.1..=2.0)
                             .step_by(0.05)
-                            .text("Damping (a)"),
+                            .text("Damping Re"),
+                    )
+                    .changed()
+                {
+                    self.mark_interaction();
+                }
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.damping_im, -1.5..=1.5)
+                            .step_by(0.05)
+                            .text("Damping Im"),
                     )
                     .changed()
                 {
