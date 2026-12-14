@@ -941,7 +941,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var converged = false;
     var smooth_iter = 0.0;
     var conv_order = 2.0;
-    var orbit_accum = 0.0;
     var final_z = vec2<f32>(0.0, 0.0);
 
     if (prec_mode == 0u) {
@@ -962,7 +961,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let step = c_div(res.v, res.d);
             let step2 = dot(step, step);
             let f2 = dot(res.v, res.v);
-            orbit_accum = orbit_accum + 0.35 * sin(atan2(step.y, step.x)) + 0.15 * log(1.0 + step2);
 
             if (step2 < tol2 && f2 < max(tol2 * 100.0, 1e-10)) {
                 var frac = 0.0;
@@ -1018,7 +1016,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let sy = step.im.x;
             let step2 = sx * sx + sy * sy;
             let f2 = vx * vx + vy * vy;
-            orbit_accum = orbit_accum + 0.35 * sin(atan2(sy, sx)) + 0.15 * log(1.0 + step2);
 
             if (step2 < tol2 && f2 < max(tol2 * 100.0, 1e-10)) {
                 var frac = 0.0;
@@ -1119,8 +1116,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let mag = length(final_z);
     let root_t = fract(angle / 6.2831853 + 0.13 * log(1.0 + mag));
     let iter_norm = clamp(smooth_iter / max(f32(max_iter), 1.0), 0.0, 1.0);
-    let orbit_phase = fract(orbit_accum * 0.2 + angle / 6.2831853);
-    return vec4<f32>(root_t, iter_norm, conv_order, orbit_phase);
+    return vec4<f32>(root_t, iter_norm, conv_order, 0.0);
 }
 "#;
 
@@ -1138,7 +1134,6 @@ mod tests {
         assert!(wgsl.contains("dc_sin("));
         assert!(wgsl.contains("dc_exp("));
         assert!(wgsl.contains("dc_pow_i("));
-        assert!(wgsl.contains("orbit_phase"));
         assert!(wgsl.contains("conv_order"));
         assert!(wgsl.contains("eval_f_df_qf96"));
         assert!(wgsl.contains("domain_mode"));

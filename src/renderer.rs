@@ -229,7 +229,7 @@ fn base_palette_color(t: f32, palette_id: u32) -> vec3<f32> {
     return grad4(t, lu.custom0.xyz, lu.custom1.xyz, lu.custom2.xyz, lu.custom3.xyz);
 }
 
-fn shade_sample(uv: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
+fn shade_data(data: vec4<f32>) -> vec3<f32> {
     let palette_id = lu.mode.x;
     let glow = lu.color_params.x;
     let hue_shift = lu.color_params.y;
@@ -240,9 +240,6 @@ fn shade_sample(uv: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     let basin_glow = lu.extra.z;
     let conv_order_mix = lu.extra.w;
 
-    let max_coord = vec2<i32>(dims) - vec2<i32>(1, 1);
-    let coord = clamp(vec2<i32>(uv * dims), vec2<i32>(0, 0), max_coord);
-    let data = textureLoad(tex, coord, 0);
     let root_t = data.x;
     let iter_norm = data.y;
     let conv_order = data.z;
@@ -306,18 +303,34 @@ fn shade_sample(uv: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     return boosted / (vec3<f32>(1.0) + 0.22 * boosted);
 }
 
+fn tex_coord(uv: vec2<f32>, dims: vec2<f32>, max_coord: vec2<i32>) -> vec2<i32> {
+    return clamp(vec2<i32>(uv * dims), vec2<i32>(0, 0), max_coord);
+}
+
 @fragment
 fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(tex, 0));
+    let max_coord = vec2<i32>(dims) - vec2<i32>(1, 1);
+
     if (lu.mode.y == 1u) {
         let texel = 1.0 / max(dims, vec2<f32>(1.0, 1.0));
-        let c0 = shade_sample(in.uv + texel * vec2<f32>(0.45, 0.15), dims);
-        let c1 = shade_sample(in.uv + texel * vec2<f32>(-0.45, -0.15), dims);
-        let c2 = shade_sample(in.uv + texel * vec2<f32>(-0.15, 0.45), dims);
-        let c3 = shade_sample(in.uv + texel * vec2<f32>(0.15, -0.45), dims);
+        let p0 = tex_coord(in.uv + texel * vec2<f32>(0.45, 0.15), dims, max_coord);
+        let p1 = tex_coord(in.uv + texel * vec2<f32>(-0.45, -0.15), dims, max_coord);
+        let p2 = tex_coord(in.uv + texel * vec2<f32>(-0.15, 0.45), dims, max_coord);
+        let p3 = tex_coord(in.uv + texel * vec2<f32>(0.15, -0.45), dims, max_coord);
+
+        let c0 = shade_data(textureLoad(tex, p0, 0));
+        if (all(p1 == p0) && all(p2 == p0) && all(p3 == p0)) {
+            return vec4<f32>(c0, 1.0);
+        }
+        let c1 = select(shade_data(textureLoad(tex, p1, 0)), c0, all(p1 == p0));
+        let c2 = select(shade_data(textureLoad(tex, p2, 0)), c0, all(p2 == p0));
+        let c3 = select(shade_data(textureLoad(tex, p3, 0)), c0, all(p3 == p0));
         return vec4<f32>((c0 + c1 + c2 + c3) * 0.25, 1.0);
     }
-    return vec4<f32>(shade_sample(in.uv, dims), 1.0);
+
+    let coord = tex_coord(in.uv, dims, max_coord);
+    return vec4<f32>(shade_data(textureLoad(tex, coord, 0)), 1.0);
 }
 "#;
 

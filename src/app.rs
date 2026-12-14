@@ -44,6 +44,18 @@ const PALETTE_NAMES: &[&str] = &[
     "Custom",
 ];
 
+#[derive(Clone, Copy, PartialEq)]
+struct OrbitCacheKey {
+    z0: (f64, f64),
+    shader_version: u64,
+    c_re: f32,
+    c_im: f32,
+    damp_re: f32,
+    damp_im: f32,
+    max_iter: u32,
+    tol_exp: f32,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrecisionMode {
     Auto,
@@ -62,6 +74,7 @@ pub struct NewtonFractalApp {
     show_roots: bool,
     show_orbit: bool,
     locked_orbit_z0: Option<(f64, f64)>,
+    orbit_cache: Option<(OrbitCacheKey, OrbitResult)>,
     show_orbit_inspector: bool,
     show_grid: bool,
 
@@ -140,6 +153,7 @@ impl NewtonFractalApp {
             show_roots: true,
             show_orbit: false,
             locked_orbit_z0: None,
+            orbit_cache: None,
             show_orbit_inspector: false,
             show_grid: false,
             camera: Camera2D::default(),
@@ -620,15 +634,45 @@ impl eframe::App for NewtonFractalApp {
                 });
                 if (self.show_orbit || self.locked_orbit_z0.is_some()) && !self.domain_coloring {
                     if let Some(z0) = orbit_z0 {
-                        let tol = 10.0_f64.powf(self.tolerance_exp as f64);
-                        let res = compute_newton_orbit(
-                            &self.parsed_expr,
+                        let key = OrbitCacheKey {
                             z0,
-                            (self.param_c_re as f64, self.param_c_im as f64),
-                            (self.damping_re as f64, self.damping_im as f64),
-                            self.max_iterations,
-                            tol,
-                        );
+                            shader_version: self.shader_version,
+                            c_re: self.param_c_re,
+                            c_im: self.param_c_im,
+                            damp_re: self.damping_re,
+                            damp_im: self.damping_im,
+                            max_iter: self.max_iterations,
+                            tol_exp: self.tolerance_exp,
+                        };
+                        let res = if let Some((cached_key, cached_res)) = &self.orbit_cache {
+                            if *cached_key == key {
+                                cached_res.clone()
+                            } else {
+                                let tol = 10.0_f64.powf(self.tolerance_exp as f64);
+                                let computed = compute_newton_orbit(
+                                    &self.parsed_expr,
+                                    z0,
+                                    (self.param_c_re as f64, self.param_c_im as f64),
+                                    (self.damping_re as f64, self.damping_im as f64),
+                                    self.max_iterations,
+                                    tol,
+                                );
+                                self.orbit_cache = Some((key, computed.clone()));
+                                computed
+                            }
+                        } else {
+                            let tol = 10.0_f64.powf(self.tolerance_exp as f64);
+                            let computed = compute_newton_orbit(
+                                &self.parsed_expr,
+                                z0,
+                                (self.param_c_re as f64, self.param_c_im as f64),
+                                (self.damping_re as f64, self.damping_im as f64),
+                                self.max_iterations,
+                                tol,
+                            );
+                            self.orbit_cache = Some((key, computed.clone()));
+                            computed
+                        };
                         Self::draw_orbit_path(
                             &overlay_painter,
                             &res.points,
