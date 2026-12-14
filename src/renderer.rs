@@ -31,6 +31,8 @@ pub struct LightingUniforms {
     pub extra: [f32; 4],
     /// 4 custom RGB stops (w unused) for palette_id == 14
     pub custom_colors: [[f32; 4]; 4],
+    /// (bloom_strength, bloom_threshold, _pad0, _pad1)
+    pub bloom_params: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +60,28 @@ pub struct FractalRenderResources {
     blit_bind_group_layout: wgpu::BindGroupLayout,
     blit_bind_group: Option<wgpu::BindGroup>,
 
+    shade_texture: Option<wgpu::Texture>,
+    shade_view: Option<wgpu::TextureView>,
+    bloom_tex_a: Option<wgpu::Texture>,
+    bloom_view_a: Option<wgpu::TextureView>,
+    bloom_tex_b: Option<wgpu::Texture>,
+    bloom_view_b: Option<wgpu::TextureView>,
+    bloom_size: [u32; 2],
+
+    shade_pipeline: wgpu::RenderPipeline,
+    extract_pipeline: wgpu::RenderPipeline,
+    blur_h_pipeline: wgpu::RenderPipeline,
+    blur_v_pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
+
+    bloom_bgl: wgpu::BindGroupLayout,
+    blur_bgl: wgpu::BindGroupLayout,
+    bloom_sampler: wgpu::Sampler,
+    extract_bg: Option<wgpu::BindGroup>,
+    blur_h_bg: Option<wgpu::BindGroup>,
+    blur_v_bg: Option<wgpu::BindGroup>,
+    composite_bg: Option<wgpu::BindGroup>,
+
     last_shader_version: u64,
     last_render_key: Option<RenderKey>,
     next_tile: u32,
@@ -74,6 +98,7 @@ struct LightingUniforms {
     custom1: vec4<f32>,
     custom2: vec4<f32>,
     custom3: vec4<f32>,
+    bloom_params: vec4<f32>,
 };
 
 struct BlitOut {
@@ -297,28 +322,31 @@ fn shade_data(data: vec4<f32>) -> vec3<f32> {
     color = max(mix(vec3<f32>(luma), color, vivid), vec3<f32>(0.0));
 
     let boosted = color * (1.0 + 0.32 * glow);
-    return boosted / (vec3<f32>(1.0) + 0.22 * boosted);
+    return boosted;
+}
+
+fn tonemap(c: vec3<f32>) -> vec3<f32> {
+    return c / (vec3<f32>(1.0) + 0.22 * c);
 }
 
 fn tex_coord(uv: vec2<f32>, dims: vec2<f32>, max_coord: vec2<i32>) -> vec2<i32> {
     return clamp(vec2<i32>(uv * dims), vec2<i32>(0, 0), max_coord);
 }
 
-@fragment
-fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
+fn eval_hdr(uv: vec2<f32>) -> vec3<f32> {
     let dims = vec2<f32>(textureDimensions(tex, 0));
     let max_coord = vec2<i32>(dims) - vec2<i32>(1, 1);
 
     if (lu.mode.y == 1u) {
         let texel = 1.0 / max(dims, vec2<f32>(1.0, 1.0));
-        let p0 = tex_coord(in.uv + texel * vec2<f32>(0.45, 0.15), dims, max_coord);
-        let p1 = tex_coord(in.uv + texel * vec2<f32>(-0.45, -0.15), dims, max_coord);
-        let p2 = tex_coord(in.uv + texel * vec2<f32>(-0.15, 0.45), dims, max_coord);
-        let p3 = tex_coord(in.uv + texel * vec2<f32>(0.15, -0.45), dims, max_coord);
+        let p0 = tex_coord(uv + texel * vec2<f32>(0.45, 0.15), dims, max_coord);
+        let p1 = tex_coord(uv + texel * vec2<f32>(-0.45, -0.15), dims, max_coord);
+        let p2 = tex_coord(uv + texel * vec2<f32>(-0.15, 0.45), dims, max_coord);
+        let p3 = tex_coord(uv + texel * vec2<f32>(0.15, -0.45), dims, max_coord);
 
         let c0 = shade_data(textureLoad(tex, p0, 0));
         if (all(p1 == p0) && all(p2 == p0) && all(p3 == p0)) {
-            return vec4<f32>(c0, 1.0);
+            return c0;
         }
         var c1 = c0;
         if (!all(p1 == p0)) {
@@ -342,11 +370,80 @@ fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
                 c3 = shade_data(textureLoad(tex, p3, 0));
             }
         }
-        return vec4<f32>((c0 + c1 + c2 + c3) * 0.25, 1.0);
+        return (c0 + c1 + c2 + c3) * 0.25;
     }
 
+    let coord = tex_coord(uv, dims, max_coord);
+    return shade_data(textureLoad(tex, coord, 0));
+}
+
+@fragment
+fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(tonemap(eval_hdr(in.uv)), 1.0);
+}
+
+@fragment
+fn fs_shade(in: BlitOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(eval_hdr(in.uv), 1.0);
+}
+
+@group(0) @binding(0)
+var bloom_src: texture_2d<f32>;
+@group(0) @binding(1)
+var bloom_samp: sampler;
+@group(0) @binding(2)
+var<uniform> bloom_lu: LightingUniforms;
+
+@fragment
+fn fs_bloom_extract(in: BlitOut) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(bloom_src, 0));
+    let max_coord = vec2<i32>(dims) - vec2<i32>(1, 1);
     let coord = tex_coord(in.uv, dims, max_coord);
-    return vec4<f32>(shade_data(textureLoad(tex, coord, 0)), 1.0);
+    let hdr = textureLoad(bloom_src, coord, 0).rgb;
+    let thresh = bloom_lu.bloom_params.y;
+    let bright = clamp((hdr - vec3<f32>(thresh)) * 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(bright, 1.0);
+}
+
+fn blur_5tap(uv: vec2<f32>, step_uv: vec2<f32>) -> vec3<f32> {
+    var acc = textureSample(bloom_src, bloom_samp, uv).rgb * 0.227027;
+    acc = acc + textureSample(bloom_src, bloom_samp, uv + step_uv * 1.384615).rgb * 0.316216;
+    acc = acc + textureSample(bloom_src, bloom_samp, uv - step_uv * 1.384615).rgb * 0.316216;
+    acc = acc + textureSample(bloom_src, bloom_samp, uv + step_uv * 3.230769).rgb * 0.070270;
+    acc = acc + textureSample(bloom_src, bloom_samp, uv - step_uv * 3.230769).rgb * 0.070270;
+    return acc;
+}
+
+@fragment
+fn fs_blur_h(in: BlitOut) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(bloom_src, 0));
+    let dx = 1.0 / max(dims.x, 1.0);
+    return vec4<f32>(blur_5tap(in.uv, vec2<f32>(dx, 0.0)), 1.0);
+}
+
+@fragment
+fn fs_blur_v(in: BlitOut) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(bloom_src, 0));
+    let dy = 1.0 / max(dims.y, 1.0);
+    return vec4<f32>(blur_5tap(in.uv, vec2<f32>(0.0, dy)), 1.0);
+}
+
+@group(0) @binding(3)
+var bloom_glow_tex: texture_2d<f32>;
+
+@fragment
+fn fs_composite(in: BlitOut) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(bloom_src, 0));
+    let max_coord = vec2<i32>(dims) - vec2<i32>(1, 1);
+    let coord = tex_coord(in.uv, dims, max_coord);
+    let hdr = textureLoad(bloom_src, coord, 0).rgb;
+    let strength = bloom_lu.bloom_params.x;
+    var combined = hdr;
+    if (strength > 1e-4) {
+        let glow = textureSample(bloom_glow_tex, bloom_samp, in.uv).rgb * 2.0;
+        combined = hdr + glow * strength;
+    }
+    return vec4<f32>(tonemap(combined), 1.0);
 }
 "#;
 
@@ -454,6 +551,179 @@ impl FractalRenderResources {
             cache: None,
         });
 
+        let shade_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shade_pipeline"),
+            layout: Some(&blit_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &blit_shader,
+                entry_point: Some("vs_blit"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_shade"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: OFFSCREEN_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let bloom_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bloom_bind_group_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let blur_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blur_bind_group_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let bloom_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("bloom_pipeline_layout"),
+            bind_group_layouts: &[Some(&bloom_bgl)],
+            immediate_size: 0,
+        });
+        let blur_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blur_pipeline_layout"),
+            bind_group_layouts: &[Some(&blur_bgl)],
+            immediate_size: 0,
+        });
+
+        let make_post_pipe = |label: &str, entry: &str, layout: &wgpu::PipelineLayout, fmt: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &blit_shader,
+                    entry_point: Some("vs_blit"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &blit_shader,
+                    entry_point: Some(entry),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: fmt,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let extract_pipeline = make_post_pipe(
+            "bloom_extract_pipeline",
+            "fs_bloom_extract",
+            &bloom_pl,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let blur_h_pipeline = make_post_pipe(
+            "bloom_blur_h_pipeline",
+            "fs_blur_h",
+            &blur_pl,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let blur_v_pipeline = make_post_pipe(
+            "bloom_blur_v_pipeline",
+            "fs_blur_v",
+            &blur_pl,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let composite_pipeline = make_post_pipe(
+            "bloom_composite_pipeline",
+            "fs_composite",
+            &bloom_pl,
+            target_format,
+        );
+
+        let bloom_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("bloom_linear_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+
         Self {
             uniform_buffer,
             lighting_buffer,
@@ -468,6 +738,25 @@ impl FractalRenderResources {
             blit_pipeline,
             blit_bind_group_layout,
             blit_bind_group: None,
+            shade_texture: None,
+            shade_view: None,
+            bloom_tex_a: None,
+            bloom_view_a: None,
+            bloom_tex_b: None,
+            bloom_view_b: None,
+            bloom_size: [0, 0],
+            shade_pipeline,
+            extract_pipeline,
+            blur_h_pipeline,
+            blur_v_pipeline,
+            composite_pipeline,
+            bloom_bgl,
+            blur_bgl,
+            bloom_sampler,
+            extract_bg: None,
+            blur_h_bg: None,
+            blur_v_bg: None,
+            composite_bg: None,
             last_shader_version: 0,
             last_render_key: None,
             next_tile: 0,
@@ -597,9 +886,191 @@ impl FractalRenderResources {
             ],
         });
 
+        let bw = (w / 4).max(1);
+        let bh = (h / 4).max(1);
+
+        let shade_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fractal_shade_texture"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OFFSCREEN_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shade_view = shade_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let make_bloom_tex = |label: &str| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: bw,
+                    height: bh,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let bloom_tex_a = make_bloom_tex("bloom_tex_a");
+        let bloom_view_a = bloom_tex_a.create_view(&wgpu::TextureViewDescriptor::default());
+        let bloom_tex_b = make_bloom_tex("bloom_tex_b");
+        let bloom_view_b = bloom_tex_b.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let extract_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bloom_extract_bg"),
+            layout: &self.bloom_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shade_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.lighting_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&bloom_view_b),
+                },
+            ],
+        });
+        let blur_h_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bloom_blur_h_bg"),
+            layout: &self.blur_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&bloom_view_a),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.lighting_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let blur_v_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bloom_blur_v_bg"),
+            layout: &self.blur_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&bloom_view_b),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.lighting_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bloom_composite_bg"),
+            layout: &self.bloom_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shade_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.lighting_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&bloom_view_a),
+                },
+            ],
+        });
+
         self.display_size = [w, h];
         self.display_texture = Some(display_texture);
         self.blit_bind_group = Some(blit_bind_group);
+        self.shade_texture = Some(shade_texture);
+        self.shade_view = Some(shade_view);
+        self.bloom_tex_a = Some(bloom_tex_a);
+        self.bloom_view_a = Some(bloom_view_a);
+        self.bloom_tex_b = Some(bloom_tex_b);
+        self.bloom_view_b = Some(bloom_view_b);
+        self.bloom_size = [bw, bh];
+        self.extract_bg = Some(extract_bg);
+        self.blur_h_bg = Some(blur_h_bg);
+        self.blur_v_bg = Some(blur_v_bg);
+        self.composite_bg = Some(composite_bg);
+    }
+
+    fn run_bloom_passes(&self, encoder: &mut wgpu::CommandEncoder) {
+        let (
+            Some(shade_view),
+            Some(bloom_view_a),
+            Some(bloom_view_b),
+            Some(blit_bg),
+            Some(extract_bg),
+            Some(blur_h_bg),
+            Some(blur_v_bg),
+        ) = (
+            &self.shade_view,
+            &self.bloom_view_a,
+            &self.bloom_view_b,
+            &self.blit_bind_group,
+            &self.extract_bg,
+            &self.blur_h_bg,
+            &self.blur_v_bg,
+        )
+        else {
+            return;
+        };
+
+        let mut run_pass = |label: &str, view: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bg: &wgpu::BindGroup| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, bg, &[]);
+            pass.draw(0..3, 0..1);
+        };
+
+        run_pass("bloom_shade_pass", shade_view, &self.shade_pipeline, blit_bg);
+        run_pass("bloom_extract_pass", bloom_view_a, &self.extract_pipeline, extract_bg);
+        run_pass("bloom_blur_h_pass", bloom_view_b, &self.blur_h_pipeline, blur_h_bg);
+        run_pass("bloom_blur_v_pass", bloom_view_a, &self.blur_v_pipeline, blur_v_bg);
     }
 }
 
@@ -652,65 +1123,66 @@ impl egui_wgpu::CallbackTrait for FractalPaintCallback {
             queue.write_buffer(&res.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
         }
 
-        if res.next_tile >= total_tiles {
-            self.has_more_tiles.store(false, Ordering::Relaxed);
-            return Vec::new();
-        }
+        if res.next_tile < total_tiles {
+            if let (Some(pipeline), Some(view)) = (&res.fractal_pipeline, &res.work_view) {
+                {
+                    let mut pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("newton_fractal_offscreen_pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &res.fractal_bind_group, &[]);
 
-        if let (Some(pipeline), Some(view)) = (&res.fractal_pipeline, &res.work_view) {
-            {
-                let mut pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("newton_fractal_offscreen_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &res.fractal_bind_group, &[]);
+                    let [tex_w, tex_h] = res.work_size;
+                    let end_tile = (res.next_tile + self.tiles_per_frame.max(1)).min(total_tiles);
+                    for tile_idx in res.next_tile..end_tile {
+                        let tx = tile_idx % grid;
+                        let ty = tile_idx / grid;
+                        let x0 = (tx * tex_w) / grid;
+                        let x1 = ((tx + 1) * tex_w) / grid;
+                        let y0 = (ty * tex_h) / grid;
+                        let y1 = ((ty + 1) * tex_h) / grid;
+                        let w = x1.saturating_sub(x0);
+                        let h = y1.saturating_sub(y0);
+                        if w > 0 && h > 0 {
+                            pass.set_scissor_rect(x0, y0, w, h);
+                            pass.draw(0..3, 0..1);
+                        }
+                    }
+                    res.next_tile = end_tile;
+                }
 
-                let [tex_w, tex_h] = res.work_size;
-                let end_tile = (res.next_tile + self.tiles_per_frame.max(1)).min(total_tiles);
-                for tile_idx in res.next_tile..end_tile {
-                    let tx = tile_idx % grid;
-                    let ty = tile_idx / grid;
-                    let x0 = (tx * tex_w) / grid;
-                    let x1 = ((tx + 1) * tex_w) / grid;
-                    let y0 = (ty * tex_h) / grid;
-                    let y1 = ((ty + 1) * tex_h) / grid;
-                    let w = x1.saturating_sub(x0);
-                    let h = y1.saturating_sub(y0);
-                    if w > 0 && h > 0 {
-                        pass.set_scissor_rect(x0, y0, w, h);
-                        pass.draw(0..3, 0..1);
+                if res.next_tile >= total_tiles {
+                    res.ensure_display_texture(device, res.work_size);
+                    if let (Some(src), Some(dst)) = (&res.work_texture, &res.display_texture) {
+                        egui_encoder.copy_texture_to_texture(
+                            src.as_image_copy(),
+                            dst.as_image_copy(),
+                            wgpu::Extent3d {
+                                width: res.work_size[0],
+                                height: res.work_size[1],
+                                depth_or_array_layers: 1,
+                            },
+                        );
                     }
                 }
-                res.next_tile = end_tile;
             }
+        }
 
-            if res.next_tile >= total_tiles {
-                res.ensure_display_texture(device, res.work_size);
-                if let (Some(src), Some(dst)) = (&res.work_texture, &res.display_texture) {
-                    egui_encoder.copy_texture_to_texture(
-                        src.as_image_copy(),
-                        dst.as_image_copy(),
-                        wgpu::Extent3d {
-                            width: res.work_size[0],
-                            height: res.work_size[1],
-                            depth_or_array_layers: 1,
-                        },
-                    );
-                }
-            }
+        if self.lighting_uniforms.bloom_params[0] > 1e-4 && res.display_texture.is_some() {
+            res.run_bloom_passes(egui_encoder);
         }
 
         self.has_more_tiles
@@ -727,6 +1199,14 @@ impl egui_wgpu::CallbackTrait for FractalPaintCallback {
         let Some(res) = callback_resources.get::<FractalRenderResources>() else {
             return;
         };
+        if self.lighting_uniforms.bloom_params[0] > 1e-4 {
+            if let Some(bg) = &res.composite_bg {
+                render_pass.set_pipeline(&res.composite_pipeline);
+                render_pass.set_bind_group(0, bg, &[]);
+                render_pass.draw(0..3, 0..1);
+                return;
+            }
+        }
         let Some(bind_group) = &res.blit_bind_group else {
             return;
         };
@@ -744,6 +1224,6 @@ mod tests {
     #[test]
     fn uniforms_match_wgsl_layout() {
         assert_eq!(std::mem::size_of::<FractalUniforms>(), 96);
-        assert_eq!(std::mem::size_of::<LightingUniforms>(), 112);
+        assert_eq!(std::mem::size_of::<LightingUniforms>(), 128);
     }
 }

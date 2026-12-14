@@ -13,6 +13,7 @@ pub struct ShareState {
     pub o: f32,
     pub bs: f32,
     pub bg: f32,
+    pub bl: f32,
     pub co: f32,
     pub mi: u32,
     pub te: f32,
@@ -38,6 +39,7 @@ impl Default for ShareState {
             o: 0.0,
             bs: 0.0,
             bg: 0.0,
+            bl: 0.45,
             co: 0.0,
             mi: 64,
             te: -5.0,
@@ -89,7 +91,7 @@ fn percent_decode(input: &str) -> Option<String> {
 
 pub fn encode_hash(s: &ShareState) -> String {
     format!(
-        "f={}&cx={:.16e}&cy={:.16e}&hh={:.16e}&p={}&g={:.3}&h={:.1}&v={:.3}&d={:.3}&o={:.3}&bs={:.3}&bg={:.3}&co={:.3}&mi={}&te={:.2}&dr={:.3}&di={:.3}&cr={:.3}&ci={:.3}&dc={}",
+        "f={}&cx={:.16e}&cy={:.16e}&hh={:.16e}&p={}&g={:.3}&h={:.1}&v={:.3}&d={:.3}&o={:.3}&bs={:.3}&bg={:.3}&bl={:.3}&co={:.3}&mi={}&te={:.2}&dr={:.3}&di={:.3}&cr={:.3}&ci={:.3}&dc={}",
         percent_encode(&s.f),
         s.cx,
         s.cy,
@@ -102,6 +104,7 @@ pub fn encode_hash(s: &ShareState) -> String {
         s.o,
         s.bs,
         s.bg,
+        s.bl,
         s.co,
         s.mi,
         s.te,
@@ -201,6 +204,11 @@ pub fn decode_hash(raw: &str) -> Option<ShareState> {
                     state.bg = x.clamp(0.0, 1.0);
                 }
             }
+            "bl" => {
+                if let Ok(x) = v.parse::<f32>() {
+                    state.bl = x.clamp(0.0, 2.0);
+                }
+            }
             "co" => {
                 if let Ok(x) = v.parse::<f32>() {
                     state.co = x.clamp(0.0, 1.0);
@@ -265,6 +273,7 @@ mod tests {
             o: 0.35,
             bs: 0.4,
             bg: 0.6,
+            bl: 0.8,
             co: 0.25,
             mi: 128,
             te: -6.5,

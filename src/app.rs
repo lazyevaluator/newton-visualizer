@@ -100,6 +100,7 @@ pub struct NewtonFractalApp {
     domain_coloring: bool,
     band_strength: f32,
     basin_glow: f32,
+    bloom: f32,
     conv_order_mix: f32,
     glow: f32,
     hue_deg: f32,
@@ -211,6 +212,7 @@ impl NewtonFractalApp {
             domain_coloring: initial.dc,
             band_strength: initial.bs,
             basin_glow: initial.bg,
+            bloom: initial.bl,
             conv_order_mix: initial.co,
             glow: initial.g,
             hue_deg: initial.h,
@@ -278,6 +280,7 @@ impl NewtonFractalApp {
             o: self.offset,
             bs: self.band_strength,
             bg: self.basin_glow,
+            bl: self.bloom,
             co: self.conv_order_mix,
             mi: self.max_iterations,
             te: self.tolerance_exp,
@@ -358,6 +361,7 @@ impl NewtonFractalApp {
                 self.conv_order_mix,
             ],
             custom_colors: self.custom_colors_rgba(),
+            bloom_params: [self.bloom, 0.65, 0.0, 0.0],
         };
 
         match export_fractal_png(
@@ -658,6 +662,7 @@ impl eframe::App for NewtonFractalApp {
                         self.conv_order_mix,
                     ],
                     custom_colors: self.custom_colors_rgba(),
+                    bloom_params: [self.bloom, 0.65, 0.0, 0.0],
                 };
 
                 let (tile_grid, tiles_per_frame) = if is_interacting {
@@ -1030,6 +1035,11 @@ impl eframe::App for NewtonFractalApp {
                         .text("Glow"),
                 );
                 ui.add(
+                    egui::Slider::new(&mut self.bloom, 0.0..=2.0)
+                        .step_by(0.05)
+                        .text("Bloom"),
+                );
+                ui.add(
                     egui::Slider::new(&mut self.hue_deg, -180.0..=180.0)
                         .step_by(2.0)
                         .text("Hue"),
@@ -1052,6 +1062,7 @@ impl eframe::App for NewtonFractalApp {
                 if ui.small_button("Reset Colors").clicked() {
                     self.band_strength = 0.0;
                     self.basin_glow = 0.0;
+                    self.bloom = 0.45;
                     self.conv_order_mix = 0.0;
                     self.glow = 0.85;
                     self.hue_deg = 0.0;
