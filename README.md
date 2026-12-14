@@ -1,8 +1,8 @@
 # Newton Fractal Explorer
 
-An interactive demo of the visualizer can be opened directly in your browser using the link below:
+An interactive demo of the visualizer can be opened directly in your browser using the link below *(Ctrl+Click or middle-click to open in a new tab)*:
 
-**<a href="https://lazyevaluator.github.io/newton-visualizer/" target="_blank" rel="noopener noreferrer">Launch Live Web App</a>**
+**[Launch Live Web App](https://lazyevaluator.github.io/newton-visualizer/)**
 
 A GPU-accelerated **Newton fractal** and **complex domain-coloring** explorer built with **Rust**, **`egui` (`eframe`)**, and **`wgpu`**.
 

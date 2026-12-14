@@ -183,7 +183,7 @@ pub fn decode_hash(raw: &str) -> Option<ShareState> {
             }
             "d" => {
                 if let Ok(x) = v.parse::<f32>() {
-                    state.d = x.clamp(0.2, 6.0);
+                    state.d = x.clamp(0.1, 25.0);
                 }
             }
             "o" => {

@@ -1040,8 +1040,8 @@ impl eframe::App for NewtonFractalApp {
                         .text("Vivid"),
                 );
                 ui.add(
-                    egui::Slider::new(&mut self.density, 0.2..=6.0)
-                        .step_by(0.05)
+                    egui::Slider::new(&mut self.density, 0.1..=25.0)
+                        .logarithmic(true)
                         .text("Density"),
                 );
                 ui.add(
