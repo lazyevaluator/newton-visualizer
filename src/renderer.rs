@@ -30,9 +30,11 @@ pub struct FractalRenderResources {
     fractal_bind_group: wgpu::BindGroup,
     fractal_pipeline: Option<wgpu::RenderPipeline>,
 
-    offscreen_size: [u32; 2],
-    offscreen_texture: Option<wgpu::Texture>,
-    offscreen_view: Option<wgpu::TextureView>,
+    work_size: [u32; 2],
+    work_texture: Option<wgpu::Texture>,
+    work_view: Option<wgpu::TextureView>,
+    display_size: [u32; 2],
+    display_texture: Option<wgpu::Texture>,
 
     blit_pipeline: wgpu::RenderPipeline,
     blit_bind_group_layout: wgpu::BindGroupLayout,
@@ -183,9 +185,11 @@ impl FractalRenderResources {
             fractal_bind_group_layout,
             fractal_bind_group,
             fractal_pipeline: None,
-            offscreen_size: [0, 0],
-            offscreen_texture: None,
-            offscreen_view: None,
+            work_size: [0, 0],
+            work_texture: None,
+            work_view: None,
+            display_size: [0, 0],
+            display_texture: None,
             blit_pipeline,
             blit_bind_group_layout,
             blit_bind_group: None,
@@ -249,15 +253,15 @@ impl FractalRenderResources {
         self.next_tile = 0;
     }
 
-    fn ensure_offscreen_texture(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+    fn ensure_work_texture(&mut self, device: &wgpu::Device, size: [u32; 2]) {
         let w = size[0].max(1);
         let h = size[1].max(1);
-        if self.offscreen_texture.is_some() && self.offscreen_size == [w, h] {
+        if self.work_texture.is_some() && self.work_size == [w, h] {
             return;
         }
 
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("fractal_offscreen_texture"),
+        let work_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fractal_work_texture"),
             size: wgpu::Extent3d {
                 width: w,
                 height: h,
@@ -267,18 +271,48 @@ impl FractalRenderResources {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: OFFSCREEN_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
 
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let work_view = work_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.work_size = [w, h];
+        self.work_texture = Some(work_texture);
+        self.work_view = Some(work_view);
+        self.last_render_key = None;
+        self.next_tile = 0;
+    }
+
+    fn ensure_display_texture(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        let w = size[0].max(1);
+        let h = size[1].max(1);
+        if self.display_texture.is_some() && self.display_size == [w, h] {
+            return;
+        }
+
+        let display_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fractal_display_texture"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OFFSCREEN_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        let display_view = display_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let blit_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("blit_bind_group"),
             layout: &self.blit_bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(&display_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -287,12 +321,9 @@ impl FractalRenderResources {
             ],
         });
 
-        self.offscreen_size = [w, h];
-        self.offscreen_texture = Some(texture);
-        self.offscreen_view = Some(view);
+        self.display_size = [w, h];
+        self.display_texture = Some(display_texture);
         self.blit_bind_group = Some(blit_bind_group);
-        self.last_render_key = None;
-        self.next_tile = 0;
     }
 }
 
@@ -320,14 +351,14 @@ impl egui_wgpu::CallbackTrait for FractalPaintCallback {
         };
 
         res.ensure_fractal_pipeline(device, &self.wgsl_source, self.shader_version);
-        res.ensure_offscreen_texture(device, self.target_size);
+        res.ensure_work_texture(device, self.target_size);
 
         let grid = self.tile_grid.max(1);
         let total_tiles = grid * grid;
 
         let key = RenderKey {
             uniforms: self.uniforms,
-            target_size: res.offscreen_size,
+            target_size: res.work_size,
             shader_version: self.shader_version,
             tile_grid: grid,
         };
@@ -343,49 +374,60 @@ impl egui_wgpu::CallbackTrait for FractalPaintCallback {
             return Vec::new();
         }
 
-        if let (Some(pipeline), Some(view)) = (&res.fractal_pipeline, &res.offscreen_view) {
-            let load_op = if res.next_tile == 0 {
-                wgpu::LoadOp::Clear(wgpu::Color::BLACK)
-            } else {
-                wgpu::LoadOp::Load
-            };
+        if let (Some(pipeline), Some(view)) = (&res.fractal_pipeline, &res.work_view) {
+            {
+                let mut pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("newton_fractal_offscreen_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &res.fractal_bind_group, &[]);
 
-            let mut pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("newton_fractal_offscreen_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: load_op,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &res.fractal_bind_group, &[]);
+                let [tex_w, tex_h] = res.work_size;
+                let end_tile = (res.next_tile + self.tiles_per_frame.max(1)).min(total_tiles);
+                for tile_idx in res.next_tile..end_tile {
+                    let tx = tile_idx % grid;
+                    let ty = tile_idx / grid;
+                    let x0 = (tx * tex_w) / grid;
+                    let x1 = ((tx + 1) * tex_w) / grid;
+                    let y0 = (ty * tex_h) / grid;
+                    let y1 = ((ty + 1) * tex_h) / grid;
+                    let w = x1.saturating_sub(x0);
+                    let h = y1.saturating_sub(y0);
+                    if w > 0 && h > 0 {
+                        pass.set_scissor_rect(x0, y0, w, h);
+                        pass.draw(0..3, 0..1);
+                    }
+                }
+                res.next_tile = end_tile;
+            }
 
-            let [tex_w, tex_h] = res.offscreen_size;
-            let end_tile = (res.next_tile + self.tiles_per_frame.max(1)).min(total_tiles);
-            for tile_idx in res.next_tile..end_tile {
-                let tx = tile_idx % grid;
-                let ty = tile_idx / grid;
-                let x0 = (tx * tex_w) / grid;
-                let x1 = ((tx + 1) * tex_w) / grid;
-                let y0 = (ty * tex_h) / grid;
-                let y1 = ((ty + 1) * tex_h) / grid;
-                let w = x1.saturating_sub(x0);
-                let h = y1.saturating_sub(y0);
-                if w > 0 && h > 0 {
-                    pass.set_scissor_rect(x0, y0, w, h);
-                    pass.draw(0..3, 0..1);
+            if res.next_tile >= total_tiles {
+                res.ensure_display_texture(device, res.work_size);
+                if let (Some(src), Some(dst)) = (&res.work_texture, &res.display_texture) {
+                    egui_encoder.copy_texture_to_texture(
+                        src.as_image_copy(),
+                        dst.as_image_copy(),
+                        wgpu::Extent3d {
+                            width: res.work_size[0],
+                            height: res.work_size[1],
+                            depth_or_array_layers: 1,
+                        },
+                    );
                 }
             }
-            res.next_tile = end_tile;
         }
 
         self.has_more_tiles

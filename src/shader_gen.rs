@@ -569,6 +569,7 @@ fn cosine_palette(t: f32, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>
 fn palette_color(
     root_t: f32,
     iter_norm: f32,
+    conv_order: f32,
     palette_id: u32,
     shading_mode: u32,
     glow: f32,
@@ -623,11 +624,19 @@ fn palette_color(
         // Discrete bands with subtle edge glow
         let brightness = 1.0 - 0.78 * iter_norm;
         color = base * clamp(brightness, 0.15, 1.0) + base * glow * 0.22 * (1.0 - iter_norm);
-    } else {
+    } else if (shading_mode == 2u) {
         // Basin glow (electric halo along boundaries)
         let halo = clamp(pow(iter_norm, 0.58) * 1.45, 0.0, 1.0);
         let tinted_white = mix(base, vec3<f32>(1.0, 0.99, 0.96), 0.55);
         color = mix(base * 0.88, tinted_white * (1.0 + 0.65 * glow), halo * (0.65 + 0.35 * clamp(glow, 0.0, 1.0)));
+    } else {
+        // Convergence order: linear (p ~ 1, warm orange-red) vs quadratic (p ~ 2, cyan-blue)
+        let t_quad = clamp(conv_order - 1.0, 0.0, 1.0);
+        let linear_col = vec3<f32>(1.0, 0.32, 0.15);
+        let quad_col = vec3<f32>(0.15, 0.78, 1.0);
+        let order_col = mix(linear_col, quad_col, t_quad);
+        let brightness = exp(-1.25 * iter_norm);
+        color = mix(order_col, base, 0.22) * (0.28 + 0.72 * brightness);
     }
 
     // Soft radiant boost + gentle highlight compression so glow doesn't clip harshly
@@ -653,6 +662,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var converged = false;
     var smooth_iter = 0.0;
+    var conv_order = 2.0;
     var final_z = vec2<f32>(0.0, 0.0);
 
     if (!use_df64) {
@@ -686,6 +696,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                     }
                 }
                 smooth_iter = f32(i) + frac;
+                if (prev_step2 < 0.25 && step2 > 1e-30) {
+                    conv_order = clamp(log(step2) / log(prev_step2), 1.0, 2.0);
+                } else {
+                    conv_order = 2.0;
+                }
                 final_z = z - damping * step;
                 converged = true;
                 break;
@@ -736,6 +751,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                     }
                 }
                 smooth_iter = f32(i) + frac;
+                if (prev_step2 < 0.25 && step2 > 1e-30) {
+                    conv_order = clamp(log(step2) / log(prev_step2), 1.0, 2.0);
+                } else {
+                    conv_order = 2.0;
+                }
                 let damped = ComplexDF(
                     df_mul(step.re, df_from_f32(damping)),
                     df_mul(step.im, df_from_f32(damping))
@@ -764,7 +784,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let root_t = fract(angle / 6.2831853 + 0.13 * log(1.0 + mag));
     let iter_norm = clamp(smooth_iter / max(f32(max_iter), 1.0), 0.0, 1.0);
     let glow = u.params_f.w;
-    let rgb = palette_color(root_t, iter_norm, palette_id, shading_mode, glow);
+    let rgb = palette_color(root_t, iter_norm, conv_order, palette_id, shading_mode, glow);
     return vec4<f32>(rgb, 1.0);
 }
 "#;
@@ -784,5 +804,6 @@ mod tests {
         assert!(wgsl.contains("dc_exp("));
         assert!(wgsl.contains("dc_pow_i("));
         assert!(wgsl.contains("let glow = u.params_f.w;"));
+        assert!(wgsl.contains("conv_order"));
     }
 }

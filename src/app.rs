@@ -28,7 +28,12 @@ const PALETTE_NAMES: &[&str] = &[
     "Monochrome",
 ];
 
-const SHADING_NAMES: &[&str] = &["Smooth", "Classic Bands", "Basin Glow"];
+const SHADING_NAMES: &[&str] = &[
+    "Smooth",
+    "Classic Bands",
+    "Basin Glow",
+    "Convergence Order (Quad vs Lin)",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrecisionMode {
@@ -70,6 +75,8 @@ pub struct NewtonFractalApp {
 
 impl NewtonFractalApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_visuals(egui::Visuals::light());
+
         if let Some(wgpu_state) = &cc.wgpu_render_state {
             let resources =
                 FractalRenderResources::new(&wgpu_state.device, wgpu_state.target_format);
@@ -148,10 +155,10 @@ impl NewtonFractalApp {
 
     fn translucent_frame() -> egui::Frame {
         egui::Frame::NONE
-            .fill(egui::Color32::from_rgba_unmultiplied(16, 18, 26, 195))
+            .fill(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 215))
             .stroke(egui::Stroke::new(
                 1.0,
-                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 38),
             ))
             .corner_radius(10.0)
             .inner_margin(egui::Margin::same(12))
@@ -159,10 +166,10 @@ impl NewtonFractalApp {
 
     fn hud_frame() -> egui::Frame {
         egui::Frame::NONE
-            .fill(egui::Color32::from_rgba_unmultiplied(14, 16, 24, 190))
+            .fill(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 215))
             .stroke(egui::Stroke::new(
                 1.0,
-                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 35),
             ))
             .corner_radius(10.0)
             .inner_margin(egui::Margin::symmetric(10, 6))
@@ -201,10 +208,13 @@ impl eframe::App for NewtonFractalApp {
                     .map(|p| self.camera.screen_to_complex(p, rect));
 
                 if response.hovered() {
-                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-                    if scroll.abs() > 0.0 {
-                        let zoom_factor = (1.0_f64 - scroll as f64 * 0.002).clamp(0.5, 2.0);
-                        let anchor = response.hover_pos().unwrap_or_else(|| rect.center());
+                    let (pinch, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y));
+                    let anchor = response.hover_pos().unwrap_or_else(|| rect.center());
+                    if (pinch - 1.0).abs() > 1e-4 {
+                        self.camera.zoom_at(anchor, rect, 1.0 / pinch as f64);
+                        self.mark_interaction();
+                    } else if scroll.abs() > 0.0 {
+                        let zoom_factor = (1.0_f64 - scroll as f64 * 0.0025).clamp(0.5, 2.0);
                         self.camera.zoom_at(anchor, rect, zoom_factor);
                         self.mark_interaction();
                     }
@@ -303,6 +313,16 @@ impl eframe::App for NewtonFractalApp {
                         ui.toggle_value(&mut self.show_convergence, "Convergence");
                         ui.toggle_value(&mut self.show_resolution, "Resolution");
                         ui.separator();
+                        if ui.button(" + ").on_hover_text("Zoom in").clicked() {
+                            self.camera
+                                .zoom_at(ctx.content_rect().center(), ctx.content_rect(), 0.6);
+                            self.mark_interaction();
+                        }
+                        if ui.button(" - ").on_hover_text("Zoom out").clicked() {
+                            self.camera
+                                .zoom_at(ctx.content_rect().center(), ctx.content_rect(), 1.6);
+                            self.mark_interaction();
+                        }
                         if ui.button("Recalibrate (0, 0)").clicked() {
                             self.recalibrate_origin();
                         }
@@ -330,7 +350,7 @@ impl eframe::App for NewtonFractalApp {
                         ))
                         .monospace()
                         .size(11.5)
-                        .color(egui::Color32::from_rgb(235, 240, 250)),
+                        .color(egui::Color32::from_rgb(20, 24, 34)),
                     );
                 });
             });
@@ -355,7 +375,7 @@ impl eframe::App for NewtonFractalApp {
                     self.apply_function_input();
                 }
                 if let Some(err) = &self.parse_error {
-                    ui.colored_label(egui::Color32::from_rgb(255, 110, 110), err);
+                    ui.colored_label(egui::Color32::from_rgb(190, 25, 25), err);
                 } else {
                     ui.small("z, i, pi, e, + - * / ^, sin, cos, tan, sinh, cosh, exp, ln, sqrt");
                 }
