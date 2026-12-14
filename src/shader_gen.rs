@@ -556,94 +556,6 @@ fn dcdf_tanh(a: DualComplexDF) -> DualComplexDF { return dc_to_df(dc_tanh(dcdf_t
 "#;
 
 const WGSL_MAIN: &str = r#"
-fn hsv_to_rgb(h: f32, s: f32, v: f32) -> vec3<f32> {
-    let k = vec3<f32>(1.0, 2.0 / 3.0, 1.0 / 3.0);
-    let p = abs(fract(vec3<f32>(h) + k) * 6.0 - 3.0);
-    return v * mix(vec3<f32>(1.0), clamp(p - 1.0, vec3<f32>(0.0), vec3<f32>(1.0)), s);
-}
-
-fn cosine_palette(t: f32, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
-    return a + b * cos(6.2831853 * (c * t + d));
-}
-
-fn palette_color(
-    root_t: f32,
-    iter_norm: f32,
-    conv_order: f32,
-    palette_id: u32,
-    shading_mode: u32,
-    glow: f32,
-) -> vec3<f32> {
-    var base = vec3<f32>(0.0);
-    if (palette_id == 0u) {
-        // Classic Root-Hue HSV
-        base = hsv_to_rgb(root_t, 0.85, 1.0);
-    } else if (palette_id == 1u) {
-        // Ocean / Teal-Gold
-        base = cosine_palette(
-            root_t,
-            vec3<f32>(0.45, 0.58, 0.70),
-            vec3<f32>(0.42, 0.38, 0.30),
-            vec3<f32>(1.0, 1.0, 1.0),
-            vec3<f32>(0.15, 0.35, 0.55)
-        );
-    } else if (palette_id == 2u) {
-        // Cyberpunk / Neon
-        base = cosine_palette(
-            root_t,
-            vec3<f32>(0.52, 0.44, 0.62),
-            vec3<f32>(0.50, 0.48, 0.42),
-            vec3<f32>(1.0, 1.0, 1.0),
-            vec3<f32>(0.80, 0.10, 0.45)
-        );
-    } else if (palette_id == 3u) {
-        // Solar / Fire
-        base = cosine_palette(
-            root_t,
-            vec3<f32>(0.62, 0.40, 0.25),
-            vec3<f32>(0.42, 0.40, 0.28),
-            vec3<f32>(1.0, 1.0, 1.0),
-            vec3<f32>(0.00, 0.12, 0.32)
-        );
-    } else if (palette_id == 4u) {
-        // Pastel
-        base = hsv_to_rgb(root_t, 0.48, 1.0);
-    } else {
-        // Monochrome / Ink
-        let shade = 0.30 + 0.70 * root_t;
-        base = vec3<f32>(shade, shade, shade);
-    }
-
-    var color = base;
-    if (shading_mode == 0u) {
-        // Smooth exponential shading + luminous filament glow
-        let brightness = exp(-1.55 * iter_norm);
-        let filament = pow(clamp(iter_norm * 2.2, 0.0, 1.0), 1.4) * exp(-2.2 * iter_norm);
-        color = base * (0.20 + 0.85 * brightness) + (base * 0.85 + vec3<f32>(0.25)) * filament * glow * 1.4;
-    } else if (shading_mode == 1u) {
-        // Discrete bands with subtle edge glow
-        let brightness = 1.0 - 0.78 * iter_norm;
-        color = base * clamp(brightness, 0.15, 1.0) + base * glow * 0.22 * (1.0 - iter_norm);
-    } else if (shading_mode == 2u) {
-        // Basin glow (electric halo along boundaries)
-        let halo = clamp(pow(iter_norm, 0.58) * 1.45, 0.0, 1.0);
-        let tinted_white = mix(base, vec3<f32>(1.0, 0.99, 0.96), 0.55);
-        color = mix(base * 0.88, tinted_white * (1.0 + 0.65 * glow), halo * (0.65 + 0.35 * clamp(glow, 0.0, 1.0)));
-    } else {
-        // Convergence order: linear (p ~ 1, warm orange-red) vs quadratic (p ~ 2, cyan-blue)
-        let t_quad = clamp(conv_order - 1.0, 0.0, 1.0);
-        let linear_col = vec3<f32>(1.0, 0.32, 0.15);
-        let quad_col = vec3<f32>(0.15, 0.78, 1.0);
-        let order_col = mix(linear_col, quad_col, t_quad);
-        let brightness = exp(-1.25 * iter_norm);
-        color = mix(order_col, base, 0.22) * (0.28 + 0.72 * brightness);
-    }
-
-    // Soft radiant boost + gentle highlight compression so glow doesn't clip harshly
-    let boosted = color * (1.0 + 0.32 * glow);
-    return boosted / (vec3<f32>(1.0) + 0.22 * boosted);
-}
-
 fn is_bad_f32(x: f32) -> bool {
     return !(x > -1e30 && x < 1e30);
 }
@@ -651,7 +563,6 @@ fn is_bad_f32(x: f32) -> bool {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let max_iter = u.params_u.x;
-    let palette_id = u.params_u.y;
     let shading_mode = u.params_u.z;
     let use_df64 = u.params_u.w == 1u;
 
@@ -663,6 +574,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var converged = false;
     var smooth_iter = 0.0;
     var conv_order = 2.0;
+    var orbit_accum = 0.0;
     var final_z = vec2<f32>(0.0, 0.0);
 
     if (!use_df64) {
@@ -683,6 +595,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let step = c_div(res.v, res.d);
             let step2 = dot(step, step);
             let f2 = dot(res.v, res.v);
+            orbit_accum = orbit_accum + 0.35 * sin(atan2(step.y, step.x)) + 0.15 * log(1.0 + step2);
 
             if (step2 < tol2 && f2 < max(tol2 * 100.0, 1e-10)) {
                 var frac = 0.0;
@@ -738,6 +651,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             let sy = step.im.x;
             let step2 = sx * sx + sy * sy;
             let f2 = vx * vx + vy * vy;
+            orbit_accum = orbit_accum + 0.35 * sin(atan2(sy, sx)) + 0.15 * log(1.0 + step2);
 
             if (step2 < tol2 && f2 < max(tol2 * 100.0, 1e-10)) {
                 var frac = 0.0;
@@ -776,16 +690,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     if (!converged) {
-        return vec4<f32>(0.04, 0.04, 0.06, 1.0);
+        return vec4<f32>(0.0, -1.0, 0.0, 0.0);
     }
 
     let angle = atan2(final_z.y, final_z.x);
     let mag = length(final_z);
     let root_t = fract(angle / 6.2831853 + 0.13 * log(1.0 + mag));
     let iter_norm = clamp(smooth_iter / max(f32(max_iter), 1.0), 0.0, 1.0);
-    let glow = u.params_f.w;
-    let rgb = palette_color(root_t, iter_norm, conv_order, palette_id, shading_mode, glow);
-    return vec4<f32>(rgb, 1.0);
+    let orbit_phase = fract(orbit_accum * 0.2 + angle / 6.2831853);
+    return vec4<f32>(root_t, iter_norm, conv_order, orbit_phase);
 }
 "#;
 
@@ -803,7 +716,7 @@ mod tests {
         assert!(wgsl.contains("dc_sin("));
         assert!(wgsl.contains("dc_exp("));
         assert!(wgsl.contains("dc_pow_i("));
-        assert!(wgsl.contains("let glow = u.params_f.w;"));
+        assert!(wgsl.contains("orbit_phase"));
         assert!(wgsl.contains("conv_order"));
     }
 }

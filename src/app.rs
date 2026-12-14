@@ -1,6 +1,8 @@
 use crate::camera::Camera2D;
 use crate::expr::parse_expr;
-use crate::renderer::{FractalPaintCallback, FractalRenderResources, FractalUniforms};
+use crate::renderer::{
+    FractalPaintCallback, FractalRenderResources, FractalUniforms, LightingUniforms,
+};
 use crate::roots::find_finite_roots;
 use crate::shader_gen::generate_wgsl;
 use eframe::egui;
@@ -34,6 +36,7 @@ const SHADING_NAMES: &[&str] = &[
     "Classic Bands",
     "Basin Glow",
     "Convergence Order (Quad vs Lin)",
+    "3D Frax Relief",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,6 +63,13 @@ pub struct NewtonFractalApp {
     palette_id: u32,
     shading_mode: u32,
     glow: f32,
+    height_scale: f32,
+    gloss: f32,
+    shininess: f32,
+    light_azimuth_deg: f32,
+    light_elevation_deg: f32,
+    surface_tex: f32,
+    complex_tex: f32,
     precision_mode: PrecisionMode,
 
     // Dynamic resolution
@@ -107,8 +117,15 @@ impl NewtonFractalApp {
             tolerance_exp: -5.0,
             damping: 1.0,
             palette_id: 0,
-            shading_mode: 0,
-            glow: 0.85,
+            shading_mode: 4,
+            glow: 0.65,
+            height_scale: 1.25,
+            gloss: 0.95,
+            shininess: 48.0,
+            light_azimuth_deg: 45.0,
+            light_elevation_deg: 45.0,
+            surface_tex: 0.25,
+            complex_tex: 0.30,
             precision_mode: PrecisionMode::Auto,
             interactive_scale: 0.5,
             idle_scale: 1.5,
@@ -252,15 +269,26 @@ impl eframe::App for NewtonFractalApp {
                     view: [hh_hi, hh_lo, aspect, self.damping],
                     params_u: [
                         self.max_iterations,
-                        self.palette_id,
-                        self.shading_mode,
+                        0,
+                        u32::from(self.shading_mode == 1),
                         u32::from(use_df64),
                     ],
                     params_f: [
                         10.0_f32.powf(self.tolerance_exp),
                         target_w as f32,
                         target_h as f32,
-                        self.glow,
+                        0.0,
+                    ],
+                };
+
+                let lighting_uniforms = LightingUniforms {
+                    mode: [self.palette_id, self.shading_mode, 0, 0],
+                    surface: [self.glow, self.height_scale, self.gloss, self.shininess],
+                    lighting: [
+                        self.light_azimuth_deg.to_radians(),
+                        self.light_elevation_deg.to_radians(),
+                        self.surface_tex,
+                        self.complex_tex,
                     ],
                 };
 
@@ -280,6 +308,7 @@ impl eframe::App for NewtonFractalApp {
                     rect,
                     FractalPaintCallback {
                         uniforms,
+                        lighting_uniforms,
                         target_size: [target_w, target_h],
                         shader_version: self.shader_version,
                         wgsl_source: Arc::clone(&self.wgsl_source),
@@ -458,6 +487,46 @@ impl eframe::App for NewtonFractalApp {
                     .changed()
                 {
                     self.mark_interaction();
+                }
+
+                if self.shading_mode == 4 {
+                    ui.separator();
+                    ui.strong("3D Lighting & Textures");
+                    ui.add(
+                        egui::Slider::new(&mut self.height_scale, -3.0..=3.0)
+                            .step_by(0.05)
+                            .text("3D Height"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.gloss, 0.0..=2.0)
+                            .step_by(0.05)
+                            .text("Gloss"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.shininess, 8.0..=128.0)
+                            .step_by(2.0)
+                            .text("Shininess"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.light_azimuth_deg, 0.0..=360.0)
+                            .step_by(5.0)
+                            .text("Light Angle"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.light_elevation_deg, 5.0..=85.0)
+                            .step_by(2.0)
+                            .text("Light Elev"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.surface_tex, 0.0..=1.0)
+                            .step_by(0.05)
+                            .text("Surface Tex"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.complex_tex, 0.0..=1.0)
+                            .step_by(0.05)
+                            .text("Complex Tex"),
+                    );
                 }
 
                 ui.add_space(4.0);
