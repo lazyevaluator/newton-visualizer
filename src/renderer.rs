@@ -109,19 +109,50 @@ fn shift_hue(col: vec3<f32>, angle: f32) -> vec3<f32> {
     return col * cos_a + cross(k, col) * sin(angle) + k * dot(k, col) * (1.0 - cos_a);
 }
 
+fn grad4(t: f32, c0: vec3<f32>, c1: vec3<f32>, c2: vec3<f32>, c3: vec3<f32>) -> vec3<f32> {
+    let x = fract(t) * 4.0;
+    let f = smoothstep(0.0, 1.0, fract(x));
+    if (x < 1.0) {
+        return mix(c0, c1, f);
+    } else if (x < 2.0) {
+        return mix(c1, c2, f);
+    } else if (x < 3.0) {
+        return mix(c2, c3, f);
+    }
+    return mix(c3, c0, f);
+}
+
 fn base_palette_color(t: f32, palette_id: u32) -> vec3<f32> {
     if (palette_id == 0u) {
         // Classic HSV
         return hsv_to_rgb(t, 0.85, 1.0);
     } else if (palette_id == 1u) {
-        // Ocean
-        return cosine_palette(t, vec3<f32>(0.45, 0.58, 0.70), vec3<f32>(0.42, 0.38, 0.30), vec3<f32>(1.0), vec3<f32>(0.15, 0.35, 0.55));
+        // Ocean (navy -> cobalt -> teal -> seafoam)
+        return grad4(
+            t,
+            vec3<f32>(0.05, 0.16, 0.45),
+            vec3<f32>(0.08, 0.44, 0.80),
+            vec3<f32>(0.06, 0.76, 0.74),
+            vec3<f32>(0.62, 0.95, 0.88)
+        );
     } else if (palette_id == 2u) {
-        // Cyberpunk
-        return cosine_palette(t, vec3<f32>(0.52, 0.44, 0.62), vec3<f32>(0.50, 0.48, 0.42), vec3<f32>(1.0), vec3<f32>(0.80, 0.10, 0.45));
+        // Cyberpunk (violet -> hot magenta -> electric cyan -> neon indigo)
+        return grad4(
+            t,
+            vec3<f32>(0.22, 0.05, 0.48),
+            vec3<f32>(0.95, 0.10, 0.58),
+            vec3<f32>(0.05, 0.90, 0.98),
+            vec3<f32>(0.38, 0.20, 0.95)
+        );
     } else if (palette_id == 3u) {
-        // Solar Fire
-        return cosine_palette(t, vec3<f32>(0.62, 0.40, 0.25), vec3<f32>(0.42, 0.40, 0.28), vec3<f32>(1.0), vec3<f32>(0.00, 0.12, 0.32));
+        // Solar Fire (ember -> crimson -> blazing orange -> solar gold)
+        return grad4(
+            t,
+            vec3<f32>(0.26, 0.05, 0.03),
+            vec3<f32>(0.85, 0.14, 0.05),
+            vec3<f32>(1.00, 0.52, 0.05),
+            vec3<f32>(1.00, 0.92, 0.45)
+        );
     } else if (palette_id == 4u) {
         // Pastel
         return hsv_to_rgb(t, 0.48, 1.0);
@@ -130,29 +161,59 @@ fn base_palette_color(t: f32, palette_id: u32) -> vec3<f32> {
         let shade = 0.30 + 0.70 * t;
         return vec3<f32>(shade, shade, shade);
     } else if (palette_id == 6u) {
-        // Aurora
+        // Aurora (cosine loop)
         return cosine_palette(t, vec3<f32>(0.35, 0.62, 0.55), vec3<f32>(0.35, 0.35, 0.42), vec3<f32>(1.0), vec3<f32>(0.45, 0.15, 0.65));
     } else if (palette_id == 7u) {
-        // Inferno
-        return cosine_palette(t, vec3<f32>(0.55, 0.30, 0.32), vec3<f32>(0.48, 0.42, 0.35), vec3<f32>(1.0), vec3<f32>(0.02, 0.22, 0.52));
+        // Inferno (obsidian purple -> ruby -> tangerine -> pale yellow)
+        return grad4(
+            t,
+            vec3<f32>(0.14, 0.04, 0.24),
+            vec3<f32>(0.70, 0.08, 0.30),
+            vec3<f32>(0.96, 0.42, 0.08),
+            vec3<f32>(0.99, 0.95, 0.58)
+        );
     } else if (palette_id == 8u) {
-        // Twilight
+        // Twilight (cosine loop)
         return cosine_palette(t, vec3<f32>(0.48, 0.40, 0.60), vec3<f32>(0.40, 0.32, 0.35), vec3<f32>(1.0), vec3<f32>(0.72, 0.52, 0.22));
     } else if (palette_id == 9u) {
-        // Emerald
-        return cosine_palette(t, vec3<f32>(0.25, 0.62, 0.45), vec3<f32>(0.25, 0.36, 0.30), vec3<f32>(1.0), vec3<f32>(0.25, 0.05, 0.35));
+        // Emerald (forest -> jade -> mint -> pale gold)
+        return grad4(
+            t,
+            vec3<f32>(0.05, 0.24, 0.13),
+            vec3<f32>(0.06, 0.58, 0.32),
+            vec3<f32>(0.35, 0.90, 0.58),
+            vec3<f32>(0.88, 0.94, 0.55)
+        );
     } else if (palette_id == 10u) {
-        // Synthwave
-        return cosine_palette(t, vec3<f32>(0.58, 0.32, 0.68), vec3<f32>(0.42, 0.38, 0.32), vec3<f32>(1.0), vec3<f32>(0.90, 0.25, 0.10));
+        // Synthwave (plum -> neon pink -> sunset coral -> electric blue)
+        return grad4(
+            t,
+            vec3<f32>(0.18, 0.05, 0.32),
+            vec3<f32>(0.98, 0.18, 0.62),
+            vec3<f32>(0.98, 0.52, 0.24),
+            vec3<f32>(0.20, 0.58, 0.98)
+        );
     } else if (palette_id == 11u) {
-        // Copper & Ice
-        return cosine_palette(t, vec3<f32>(0.52, 0.52, 0.56), vec3<f32>(0.42, 0.32, 0.38), vec3<f32>(1.0), vec3<f32>(0.05, 0.30, 0.60));
+        // Copper & Ice (bronze -> copper -> slate -> ice blue)
+        return grad4(
+            t,
+            vec3<f32>(0.30, 0.15, 0.09),
+            vec3<f32>(0.82, 0.45, 0.24),
+            vec3<f32>(0.48, 0.62, 0.72),
+            vec3<f32>(0.76, 0.92, 1.00)
+        );
     } else if (palette_id == 12u) {
-        // Rainbow Silk
+        // Rainbow Silk (cosine loop)
         return cosine_palette(t, vec3<f32>(0.55, 0.55, 0.55), vec3<f32>(0.45, 0.45, 0.45), vec3<f32>(1.0), vec3<f32>(0.00, 0.33, 0.67));
     }
-    // Midnight Gold
-    return cosine_palette(t, vec3<f32>(0.45, 0.48, 0.55), vec3<f32>(0.42, 0.36, 0.28), vec3<f32>(1.0), vec3<f32>(0.10, 0.25, 0.62));
+    // Midnight Gold (midnight blue -> royal blue -> warm amber -> champagne)
+    return grad4(
+        t,
+        vec3<f32>(0.07, 0.11, 0.30),
+        vec3<f32>(0.14, 0.30, 0.72),
+        vec3<f32>(0.88, 0.65, 0.22),
+        vec3<f32>(0.98, 0.90, 0.62)
+    );
 }
 
 @fragment
