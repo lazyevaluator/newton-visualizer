@@ -969,7 +969,7 @@ fn dcqf_atanh(a: DualComplexQF) -> DualComplexQF { return dc_to_qf(dc_atanh(dcqf
 
 const WGSL_MAIN: &str = r#"
 fn is_bad_f32(x: f32) -> bool {
-    return !(x > -1e30 && x < 1e30);
+    return !(x > -1e34 && x < 1e34);
 }
 
 @fragment
