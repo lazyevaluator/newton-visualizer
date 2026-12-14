@@ -1,7 +1,7 @@
 use crate::camera::Camera2D;
 use crate::export::export_fractal_png;
 use crate::expr::{parse_expr, Expr};
-use crate::orbit::compute_newton_orbit;
+use crate::orbit::{compute_newton_orbit, OrbitResult};
 use crate::renderer::{
     FractalPaintCallback, FractalRenderResources, FractalUniforms, LightingUniforms,
 };
@@ -59,6 +59,8 @@ pub struct NewtonFractalApp {
     finite_roots: Option<Vec<(f64, f64)>>,
     show_roots: bool,
     show_orbit: bool,
+    locked_orbit_z0: Option<(f64, f64)>,
+    show_orbit_inspector: bool,
     show_grid: bool,
 
     camera: Camera2D,
@@ -133,6 +135,8 @@ impl NewtonFractalApp {
             finite_roots,
             show_roots: true,
             show_orbit: false,
+            locked_orbit_z0: None,
+            show_orbit_inspector: false,
             show_grid: false,
             camera: Camera2D::default(),
             max_iterations: 64,
@@ -303,6 +307,7 @@ impl NewtonFractalApp {
         orbit: &[(f64, f64)],
         camera: &Camera2D,
         rect: egui::Rect,
+        is_locked: bool,
     ) {
         if orbit.len() < 2 {
             return;
@@ -337,8 +342,11 @@ impl NewtonFractalApp {
         for (idx, &(zx, zy)) in orbit.iter().enumerate() {
             let p = camera.complex_to_screen(zx, zy, rect);
             if rect.expand(8.0).contains(p) {
-                let r = if idx == 0 { 3.0 } else { 2.0 };
+                let r = if idx == 0 { 3.2 } else { 2.0 };
                 painter.circle_filled(p, r, egui::Color32::WHITE);
+                if idx == 0 && is_locked {
+                    painter.circle_stroke(p, 6.5, egui::Stroke::new(1.5, egui::Color32::WHITE));
+                }
             }
         }
     }
@@ -410,6 +418,8 @@ impl NewtonFractalApp {
 impl eframe::App for NewtonFractalApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        let mut active_orbit: Option<((f64, f64), OrbitResult)> = None;
 
         // 1. Full-screen fractal canvas
         egui::CentralPanel::default()
@@ -543,18 +553,51 @@ impl eframe::App for NewtonFractalApp {
                     Self::draw_grid(&overlay_painter, &self.camera, rect);
                 }
 
-                if self.show_orbit && !self.domain_coloring {
-                    if let Some((zx, zy)) = self.hovered_z {
+                if response.secondary_clicked() {
+                    if self.locked_orbit_z0.is_some() {
+                        self.locked_orbit_z0 = None;
+                    } else if let Some(pos) = response.interact_pointer_pos() {
+                        let z0 = self.camera.screen_to_complex(pos, rect);
+                        self.locked_orbit_z0 = Some(z0);
+                        self.show_orbit = true;
+                        self.show_orbit_inspector = true;
+                    }
+                }
+
+                if !ctx.egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::L)) {
+                    if self.locked_orbit_z0.is_some() {
+                        self.locked_orbit_z0 = None;
+                    } else if let Some(z0) = self.hovered_z {
+                        self.locked_orbit_z0 = Some(z0);
+                        self.show_orbit = true;
+                        self.show_orbit_inspector = true;
+                    }
+                }
+
+                let orbit_z0 = self.locked_orbit_z0.or(if self.show_orbit && !self.domain_coloring {
+                    self.hovered_z
+                } else {
+                    None
+                });
+                if (self.show_orbit || self.locked_orbit_z0.is_some()) && !self.domain_coloring {
+                    if let Some(z0) = orbit_z0 {
                         let tol = 10.0_f64.powf(self.tolerance_exp as f64);
-                        let orbit = compute_newton_orbit(
+                        let res = compute_newton_orbit(
                             &self.parsed_expr,
-                            (zx, zy),
+                            z0,
                             (self.param_c_re as f64, self.param_c_im as f64),
                             (self.damping_re as f64, self.damping_im as f64),
                             self.max_iterations,
                             tol,
                         );
-                        Self::draw_orbit_path(&overlay_painter, &orbit, &self.camera, rect);
+                        Self::draw_orbit_path(
+                            &overlay_painter,
+                            &res.points,
+                            &self.camera,
+                            rect,
+                            self.locked_orbit_z0.is_some(),
+                        );
+                        active_orbit = Some((z0, res));
                     }
                 }
 
@@ -640,6 +683,7 @@ impl eframe::App for NewtonFractalApp {
                         ui.toggle_value(&mut self.show_colors, "Colors & Glow");
                         ui.toggle_value(&mut self.show_convergence, "Convergence");
                         ui.toggle_value(&mut self.show_resolution, "Resolution");
+                        ui.toggle_value(&mut self.show_orbit_inspector, "Orbit");
                         ui.separator();
                         if ui
                             .toggle_value(&mut self.domain_coloring, "Domain f(z)")
@@ -939,5 +983,63 @@ impl eframe::App for NewtonFractalApp {
                 }
             });
         self.show_resolution = show_resolution;
+
+        let mut show_orbit_inspector = self.show_orbit_inspector;
+        egui::Window::new("Orbit Inspector")
+            .open(&mut show_orbit_inspector)
+            .default_pos([960.0, 260.0])
+            .default_width(300.0)
+            .resizable(false)
+            .frame(window_frame)
+            .show(&ctx, |ui| {
+                ui.small("Right-click canvas or press L to lock/unlock an orbit.");
+                ui.add_space(4.0);
+                if let Some((z0, res)) = &active_orbit {
+                    let status = if self.locked_orbit_z0.is_some() {
+                        "Locked"
+                    } else {
+                        "Hovering"
+                    };
+                    let conv = if res.converged {
+                        "Converged"
+                    } else {
+                        "Did not converge"
+                    };
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("{status} | {conv} ({} steps)", res.steps.len()));
+                        if self.locked_orbit_z0.is_some() && ui.small_button("Unlock").clicked() {
+                            self.locked_orbit_z0 = None;
+                        }
+                    });
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "z0 = {}",
+                            self.camera.format_complex(z0.0, z0.1)
+                        ))
+                        .monospace()
+                        .size(11.0),
+                    );
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(200.0)
+                        .show(ui, |ui| {
+                            for step in &res.steps {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{:>2}: {}  (|dz| {:.2e})",
+                                        step.iter + 1,
+                                        self.camera.format_complex(step.z.0, step.z.1),
+                                        step.step_mag
+                                    ))
+                                    .monospace()
+                                    .size(10.5),
+                                );
+                            }
+                        });
+                } else {
+                    ui.label("Enable Newton Orbit Path or right-click the canvas to inspect.");
+                }
+            });
+        self.show_orbit_inspector = show_orbit_inspector;
     }
 }

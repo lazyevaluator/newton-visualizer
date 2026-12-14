@@ -349,7 +349,23 @@ impl Dual {
     }
 }
 
-/// Computes the Newton iteration orbit `[z_0, z_1, ...]` starting at `z0` for display on hover.
+/// A single step in a Newton iteration orbit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrbitStep {
+    pub iter: u32,
+    pub z: (f64, f64),
+    pub step_mag: f64,
+}
+
+/// Full result of computing a Newton orbit from `z0`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrbitResult {
+    pub points: Vec<(f64, f64)>,
+    pub steps: Vec<OrbitStep>,
+    pub converged: bool,
+}
+
+/// Computes the Newton iteration orbit `[z_0, z_1, ...]` starting at `z0` for display and inspection.
 pub fn compute_newton_orbit(
     expr: &Expr,
     z0: (f64, f64),
@@ -357,16 +373,18 @@ pub fn compute_newton_orbit(
     damping: (f64, f64),
     max_iter: u32,
     tol: f64,
-) -> Vec<(f64, f64)> {
+) -> OrbitResult {
     let mut z = C64::new(z0.0, z0.1);
     let c = C64::new(c_param.0, c_param.1);
     let damp = C64::new(damping.0, damping.1);
     let tol2 = tol * tol;
-    let steps = max_iter.min(64);
-    let mut orbit = Vec::with_capacity(steps as usize + 1);
-    orbit.push(z0);
+    let max_steps = max_iter.min(64);
+    let mut points = Vec::with_capacity(max_steps as usize + 1);
+    let mut steps = Vec::with_capacity(max_steps as usize);
+    points.push(z0);
+    let mut converged = false;
 
-    for _ in 0..steps {
+    for iter in 0..max_steps {
         let res = Dual::eval(expr, z, c);
         if !res.v.is_finite() || !res.d.is_finite() || res.d.abs2() < 1e-26 {
             break;
@@ -379,14 +397,24 @@ pub fn compute_newton_orbit(
         if !next.is_finite() {
             break;
         }
-        orbit.push((next.re, next.im));
+        points.push((next.re, next.im));
+        steps.push(OrbitStep {
+            iter,
+            z: (next.re, next.im),
+            step_mag: step.abs(),
+        });
         if step.abs2() < tol2 && res.v.abs2() < (tol2 * 100.0).max(1e-10) {
+            converged = true;
             break;
         }
         z = next;
     }
 
-    orbit
+    OrbitResult {
+        points,
+        steps,
+        converged,
+    }
 }
 
 #[cfg(test)]
@@ -397,10 +425,12 @@ mod tests {
     #[test]
     fn orbit_converges_to_root() {
         let expr = parse_expr("z^3 - 1").unwrap();
-        let orbit = compute_newton_orbit(&expr, (1.3, 0.25), (1.0, 0.0), (1.0, 0.0), 32, 1e-6);
-        assert!(orbit.len() >= 3);
-        let &(end_x, end_y) = orbit.last().unwrap();
+        let res = compute_newton_orbit(&expr, (1.3, 0.25), (1.0, 0.0), (1.0, 0.0), 32, 1e-6);
+        assert!(res.converged);
+        assert!(res.points.len() >= 3);
+        let &(end_x, end_y) = res.points.last().unwrap();
         assert!((end_x - 1.0).abs() < 1e-5);
         assert!(end_y.abs() < 1e-5);
+        assert!(res.steps.last().unwrap().step_mag < 1e-6);
     }
 }
