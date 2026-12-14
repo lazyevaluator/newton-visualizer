@@ -1,6 +1,8 @@
 # Newton Fractal Explorer
 
-**[Launch Live Web App](https://lazyevaluator.github.io/newton-visualizer/)**
+An interactive demo of the visualizer can be opened directly in your browser using the link below:
+
+**<a href="https://lazyevaluator.github.io/newton-visualizer/" target="_blank" rel="noopener noreferrer">Launch Live Web App</a>**
 
 A GPU-accelerated **Newton fractal** and **complex domain-coloring** explorer built with **Rust**, **`egui` (`eframe`)**, and **`wgpu`**.
 
@@ -17,10 +19,12 @@ A GPU-accelerated **Newton fractal** and **complex domain-coloring** explorer bu
 - **Root Highlighting & Lockable Orbit Inspector**
   - Automatically finds and highlights finite roots for polynomials and rational functions (excluding poles) with hover coordinate tooltips.
   - Toggle **Newton Orbit Path (Hover)** to trace $z_0 \to z_1 \to z_2 \dots$ with zoom-scaled arrows, and **Right-Click** (or press **`L`**) to lock an orbit and inspect every iteration step.
+- **Shareable URL Permalinks**
+  - Click **`Share URL`** on the top bar to encode your current function, coordinates, zoom, and color settings into a shareable `#...` link (restored automatically when opened in the browser).
 - **High-Resolution Deep Zoom & Export**
   - Dynamic resolution (`Interactive` scaling while moving, progressive tiled `Idle Hi-Res` refinement when still) with `4x AA`.
   - Automatic precision scaling from `f32` → `df64` (double-float) → `qf96` (triple-float, up to $2 \times 10^{20}\times$ zoom).
-  - **Export 1080p PNG** and **Export 4K PNG** saved to `exports/`.
+  - **Export 1080p PNG** and **Export 4K PNG** saved to `exports/` (native desktop build).
 
 ## Controls
 
@@ -30,7 +34,11 @@ A GPU-accelerated **Newton fractal** and **complex domain-coloring** explorer bu
 | **Scroll / Trackpad Pinch / `+` `-`** | Zoom toward cursor |
 | **Double-click** | Zoom in at clicked point |
 | **Right-click** or **`L`** | Lock / unlock Newton orbit at cursor |
-| **Top bar** | Toggle floating translucent panels, `Domain f(z)`, or `Recalibrate (0, 0)` |
+| **Top bar** | Toggle floating translucent panels, `Domain f(z)`, `Recalibrate (0, 0)`, or `Share URL` |
+
+## Documentation
+
+A mathematical and architectural overview (written in Typst) is available in [docs/newton_fractal_explorer.pdf](docs/newton_fractal_explorer.pdf) (source: [docs/newton_fractal_explorer.typ](docs/newton_fractal_explorer.typ)).
 
 ## Build & Run
 
