@@ -613,7 +613,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
             if (step2 < tol2 && f2 < max(tol2 * 100.0, 1e-10)) {
                 var frac = 0.0;
-                if (shading_mode != 1u && prev_step2 > step2 && step2 > 0.0) {
+                if (prev_step2 > step2 && step2 > 0.0) {
                     let log_tol = log(tol2);
                     let log_prev = log(prev_step2);
                     let log_curr = log(step2);
@@ -669,7 +669,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
             if (step2 < tol2 && f2 < max(tol2 * 100.0, 1e-10)) {
                 var frac = 0.0;
-                if (shading_mode != 1u && prev_step2 > step2 && step2 > 0.0) {
+                if (prev_step2 > step2 && step2 > 0.0) {
                     let log_tol = log(tol2);
                     let log_prev = log(prev_step2);
                     let log_curr = log(step2);

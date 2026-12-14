@@ -39,13 +39,6 @@ const PALETTE_NAMES: &[&str] = &[
     "Midnight Gold",
 ];
 
-const SHADING_NAMES: &[&str] = &[
-    "Smooth",
-    "Classic Bands",
-    "Basin Glow",
-    "Convergence Order (Quad vs Lin)",
-];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrecisionMode {
     Auto,
@@ -68,7 +61,9 @@ pub struct NewtonFractalApp {
     tolerance_exp: f32,
     damping: f32,
     palette_id: u32,
-    shading_mode: u32,
+    band_strength: f32,
+    basin_glow: f32,
+    conv_order_mix: f32,
     glow: f32,
     hue_deg: f32,
     vivid: f32,
@@ -122,7 +117,9 @@ impl NewtonFractalApp {
             tolerance_exp: -5.0,
             damping: 1.0,
             palette_id: 0,
-            shading_mode: 0,
+            band_strength: 0.0,
+            basin_glow: 0.0,
+            conv_order_mix: 0.0,
             glow: 0.85,
             hue_deg: 0.0,
             vivid: 1.0,
@@ -273,7 +270,7 @@ impl eframe::App for NewtonFractalApp {
                     params_u: [
                         self.max_iterations,
                         0,
-                        u32::from(self.shading_mode == 1),
+                        0,
                         u32::from(use_df64),
                     ],
                     params_f: [
@@ -287,8 +284,8 @@ impl eframe::App for NewtonFractalApp {
                 let lighting_uniforms = LightingUniforms {
                     mode: [
                         self.palette_id,
-                        self.shading_mode,
                         u32::from(self.aa_enabled && !is_interacting),
+                        0,
                         0,
                     ],
                     color_params: [
@@ -297,7 +294,12 @@ impl eframe::App for NewtonFractalApp {
                         self.vivid,
                         self.density,
                     ],
-                    extra: [self.offset, 0.0, 0.0, 0.0],
+                    extra: [
+                        self.offset,
+                        self.band_strength,
+                        self.basin_glow,
+                        self.conv_order_mix,
+                    ],
                 };
 
                 let (tile_grid, tiles_per_frame) = if is_interacting {
@@ -464,27 +466,28 @@ impl eframe::App for NewtonFractalApp {
                     .selected_text(PALETTE_NAMES[self.palette_id as usize])
                     .show_ui(ui, |ui| {
                         for (idx, name) in PALETTE_NAMES.iter().enumerate() {
-                            if ui
-                                .selectable_value(&mut self.palette_id, idx as u32, *name)
-                                .changed()
-                            {
-                                self.mark_interaction();
-                            }
+                            ui.selectable_value(&mut self.palette_id, idx as u32, *name);
                         }
                     });
 
-                egui::ComboBox::from_label("Shading")
-                    .selected_text(SHADING_NAMES[self.shading_mode as usize])
-                    .show_ui(ui, |ui| {
-                        for (idx, name) in SHADING_NAMES.iter().enumerate() {
-                            if ui
-                                .selectable_value(&mut self.shading_mode, idx as u32, *name)
-                                .changed()
-                            {
-                                self.mark_interaction();
-                            }
-                        }
-                    });
+                ui.add_space(4.0);
+                ui.strong("Shading Layers");
+                ui.add(
+                    egui::Slider::new(&mut self.band_strength, 0.0..=1.0)
+                        .step_by(0.05)
+                        .text("Band Strength"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut self.basin_glow, 0.0..=1.0)
+                        .step_by(0.05)
+                        .text("Basin Glow"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut self.conv_order_mix, 0.0..=1.0)
+                        .step_by(0.05)
+                        .text("Conv. Order"),
+                );
+                ui.separator();
 
                 ui.add(
                     egui::Slider::new(&mut self.glow, 0.0..=2.0)
@@ -512,6 +515,9 @@ impl eframe::App for NewtonFractalApp {
                         .text("Offset"),
                 );
                 if ui.small_button("Reset Colors").clicked() {
+                    self.band_strength = 0.0;
+                    self.basin_glow = 0.0;
+                    self.conv_order_mix = 0.0;
                     self.glow = 0.85;
                     self.hue_deg = 0.0;
                     self.vivid = 1.0;
