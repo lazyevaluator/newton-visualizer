@@ -3,6 +3,7 @@ use crate::renderer::{FractalPaintCallback, FractalRenderResources, FractalUnifo
 use crate::shader_gen::generate_wgsl;
 use eframe::egui;
 use eframe::egui_wgpu;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -60,6 +61,7 @@ pub struct NewtonFractalApp {
     idle_scale: f32,
     last_interaction: Instant,
     hovered_z: Option<(f64, f64)>,
+    has_more_tiles: Arc<AtomicBool>,
 }
 
 impl NewtonFractalApp {
@@ -96,6 +98,7 @@ impl NewtonFractalApp {
             idle_scale: 1.5,
             last_interaction: Instant::now() - Duration::from_secs(1),
             hovered_z: None,
+            has_more_tiles: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -386,6 +389,18 @@ impl eframe::App for NewtonFractalApp {
                     ],
                 };
 
+                let (tile_grid, tiles_per_frame) = if is_interacting {
+                    (1, 1)
+                } else if use_df64 || self.max_iterations > 128 {
+                    (4, 1)
+                } else {
+                    (4, 2)
+                };
+
+                if self.has_more_tiles.load(Ordering::Relaxed) {
+                    ctx.request_repaint();
+                }
+
                 let callback = egui_wgpu::Callback::new_paint_callback(
                     rect,
                     FractalPaintCallback {
@@ -393,6 +408,9 @@ impl eframe::App for NewtonFractalApp {
                         target_size: [target_w, target_h],
                         shader_version: self.shader_version,
                         wgsl_source: Arc::clone(&self.wgsl_source),
+                        tile_grid,
+                        tiles_per_frame,
+                        has_more_tiles: Arc::clone(&self.has_more_tiles),
                     },
                 );
                 ui.painter().add(callback);

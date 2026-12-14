@@ -1,5 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{self, wgpu};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[repr(C)]
@@ -20,6 +21,7 @@ struct RenderKey {
     uniforms: FractalUniforms,
     target_size: [u32; 2],
     shader_version: u64,
+    tile_grid: u32,
 }
 
 pub struct FractalRenderResources {
@@ -39,6 +41,7 @@ pub struct FractalRenderResources {
 
     last_shader_version: u64,
     last_render_key: Option<RenderKey>,
+    next_tile: u32,
 }
 
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -189,6 +192,7 @@ impl FractalRenderResources {
             blit_sampler,
             last_shader_version: 0,
             last_render_key: None,
+            next_tile: 0,
         }
     }
 
@@ -242,6 +246,7 @@ impl FractalRenderResources {
         self.fractal_pipeline = Some(pipeline);
         self.last_shader_version = shader_version;
         self.last_render_key = None;
+        self.next_tile = 0;
     }
 
     fn ensure_offscreen_texture(&mut self, device: &wgpu::Device, size: [u32; 2]) {
@@ -287,6 +292,7 @@ impl FractalRenderResources {
         self.offscreen_view = Some(view);
         self.blit_bind_group = Some(blit_bind_group);
         self.last_render_key = None;
+        self.next_tile = 0;
     }
 }
 
@@ -295,6 +301,9 @@ pub struct FractalPaintCallback {
     pub target_size: [u32; 2],
     pub shader_version: u64,
     pub wgsl_source: Arc<String>,
+    pub tile_grid: u32,
+    pub tiles_per_frame: u32,
+    pub has_more_tiles: Arc<AtomicBool>,
 }
 
 impl egui_wgpu::CallbackTrait for FractalPaintCallback {
@@ -313,19 +322,34 @@ impl egui_wgpu::CallbackTrait for FractalPaintCallback {
         res.ensure_fractal_pipeline(device, &self.wgsl_source, self.shader_version);
         res.ensure_offscreen_texture(device, self.target_size);
 
+        let grid = self.tile_grid.max(1);
+        let total_tiles = grid * grid;
+
         let key = RenderKey {
             uniforms: self.uniforms,
             target_size: res.offscreen_size,
             shader_version: self.shader_version,
+            tile_grid: grid,
         };
 
-        if res.last_render_key == Some(key) {
+        if res.last_render_key != Some(key) {
+            res.last_render_key = Some(key);
+            res.next_tile = 0;
+            queue.write_buffer(&res.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
+        }
+
+        if res.next_tile >= total_tiles {
+            self.has_more_tiles.store(false, Ordering::Relaxed);
             return Vec::new();
         }
 
-        queue.write_buffer(&res.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
-
         if let (Some(pipeline), Some(view)) = (&res.fractal_pipeline, &res.offscreen_view) {
+            let load_op = if res.next_tile == 0 {
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+            } else {
+                wgpu::LoadOp::Load
+            };
+
             let mut pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("newton_fractal_offscreen_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -333,7 +357,7 @@ impl egui_wgpu::CallbackTrait for FractalPaintCallback {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: load_op,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -344,10 +368,28 @@ impl egui_wgpu::CallbackTrait for FractalPaintCallback {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &res.fractal_bind_group, &[]);
-            pass.draw(0..3, 0..1);
+
+            let [tex_w, tex_h] = res.offscreen_size;
+            let end_tile = (res.next_tile + self.tiles_per_frame.max(1)).min(total_tiles);
+            for tile_idx in res.next_tile..end_tile {
+                let tx = tile_idx % grid;
+                let ty = tile_idx / grid;
+                let x0 = (tx * tex_w) / grid;
+                let x1 = ((tx + 1) * tex_w) / grid;
+                let y0 = (ty * tex_h) / grid;
+                let y1 = ((ty + 1) * tex_h) / grid;
+                let w = x1.saturating_sub(x0);
+                let h = y1.saturating_sub(y0);
+                if w > 0 && h > 0 {
+                    pass.set_scissor_rect(x0, y0, w, h);
+                    pass.draw(0..3, 0..1);
+                }
+            }
+            res.next_tile = end_tile;
         }
 
-        res.last_render_key = Some(key);
+        self.has_more_tiles
+            .store(res.next_tile < total_tiles, Ordering::Relaxed);
         Vec::new()
     }
 
