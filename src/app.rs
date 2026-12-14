@@ -79,6 +79,7 @@ pub struct NewtonFractalApp {
     // Dynamic resolution
     interactive_scale: f32,
     idle_scale: f32,
+    aa_enabled: bool,
     last_interaction: Instant,
     hovered_z: Option<(f64, f64)>,
     has_more_tiles: Arc<AtomicBool>,
@@ -130,6 +131,7 @@ impl NewtonFractalApp {
             precision_mode: PrecisionMode::Auto,
             interactive_scale: 0.5,
             idle_scale: 1.5,
+            aa_enabled: true,
             last_interaction: Instant::now() - Duration::from_secs(1),
             hovered_z: None,
             has_more_tiles: Arc::new(AtomicBool::new(false)),
@@ -283,7 +285,12 @@ impl eframe::App for NewtonFractalApp {
                 };
 
                 let lighting_uniforms = LightingUniforms {
-                    mode: [self.palette_id, self.shading_mode, 0, 0],
+                    mode: [
+                        self.palette_id,
+                        self.shading_mode,
+                        u32::from(self.aa_enabled && !is_interacting),
+                        0,
+                    ],
                     color_params: [
                         self.glow,
                         self.hue_deg.to_radians(),
@@ -595,6 +602,7 @@ impl eframe::App for NewtonFractalApp {
                     ui.selectable_value(&mut self.precision_mode, PrecisionMode::FastF32, "f32");
                     ui.selectable_value(&mut self.precision_mode, PrecisionMode::DeepDf64, "df64");
                 });
+                ui.checkbox(&mut self.aa_enabled, "Smooth Edges (4x AA when idle)");
                 ui.add_space(4.0);
                 if ui.button("Recalibrate to (0, 0)").clicked() {
                     self.recalibrate_origin();

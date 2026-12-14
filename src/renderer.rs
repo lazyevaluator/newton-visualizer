@@ -19,7 +19,7 @@ pub struct FractalUniforms {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct LightingUniforms {
-    /// (palette_id, shading_mode, _pad0, _pad1)
+    /// (palette_id, shading_mode, aa_enabled, _pad1)
     pub mode: [u32; 4],
     /// (glow, hue_shift, vivid, density)
     pub color_params: [f32; 4],
@@ -216,8 +216,7 @@ fn base_palette_color(t: f32, palette_id: u32) -> vec3<f32> {
     );
 }
 
-@fragment
-fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
+fn shade_sample(uv: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     let palette_id = lu.mode.x;
     let shading_mode = lu.mode.y;
     let glow = lu.color_params.x;
@@ -226,13 +225,15 @@ fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
     let density = lu.color_params.w;
     let offset = lu.extra.x;
 
-    let data = textureSample(tex, samp, in.uv);
+    let max_coord = vec2<i32>(dims) - vec2<i32>(1, 1);
+    let coord = clamp(vec2<i32>(uv * dims), vec2<i32>(0, 0), max_coord);
+    let data = textureLoad(tex, coord, 0);
     let root_t = data.x;
     let iter_norm = data.y;
     let conv_order = data.z;
 
     if (iter_norm < 0.0) {
-        return vec4<f32>(0.04, 0.04, 0.06, 1.0);
+        return vec3<f32>(0.04, 0.04, 0.06);
     }
 
     let d_iter = iter_norm * density;
@@ -244,21 +245,17 @@ fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
 
     var color = base;
     if (shading_mode == 0u) {
-        // Smooth exponential shading + luminous filament glow
         let brightness = exp(-1.55 * d_iter);
         let filament = pow(clamp(d_iter * 2.2, 0.0, 1.0), 1.4) * exp(-2.2 * d_iter);
         color = base * (0.20 + 0.85 * brightness) + (base * 0.85 + vec3<f32>(0.25)) * filament * glow * 1.4;
     } else if (shading_mode == 1u) {
-        // Discrete bands (repeats smoothly with density)
         let band = 1.0 - 0.78 * fract(d_iter);
         color = base * clamp(band, 0.15, 1.0) + base * glow * 0.22 * (1.0 - fract(d_iter));
     } else if (shading_mode == 2u) {
-        // Basin glow
         let halo = clamp(pow(clamp(d_iter, 0.0, 1.0), 0.58) * 1.45, 0.0, 1.0);
         let tinted_white = mix(base, vec3<f32>(1.0, 0.99, 0.96), 0.55);
         color = mix(base * 0.88, tinted_white * (1.0 + 0.65 * glow), halo * (0.65 + 0.35 * clamp(glow, 0.0, 1.0)));
     } else {
-        // Convergence order: linear (orange-red) vs quadratic (cyan-blue)
         let t_quad = clamp(conv_order - 1.0, 0.0, 1.0);
         let linear_col = vec3<f32>(1.0, 0.32, 0.15);
         let quad_col = vec3<f32>(0.15, 0.78, 1.0);
@@ -267,13 +264,25 @@ fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
         color = mix(order_col, base, 0.22) * (0.28 + 0.72 * brightness);
     }
 
-    // Vivid (saturation & contrast punch)
     let luma = dot(color, vec3<f32>(0.299, 0.587, 0.114));
     color = max(mix(vec3<f32>(luma), color, vivid), vec3<f32>(0.0));
 
     let boosted = color * (1.0 + 0.32 * glow);
-    let mapped = boosted / (vec3<f32>(1.0) + 0.22 * boosted);
-    return vec4<f32>(mapped, 1.0);
+    return boosted / (vec3<f32>(1.0) + 0.22 * boosted);
+}
+
+@fragment
+fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(tex, 0));
+    if (lu.mode.z == 1u) {
+        let texel = 1.0 / max(dims, vec2<f32>(1.0, 1.0));
+        let c0 = shade_sample(in.uv + texel * vec2<f32>(0.45, 0.15), dims);
+        let c1 = shade_sample(in.uv + texel * vec2<f32>(-0.45, -0.15), dims);
+        let c2 = shade_sample(in.uv + texel * vec2<f32>(-0.15, 0.45), dims);
+        let c3 = shade_sample(in.uv + texel * vec2<f32>(0.15, -0.45), dims);
+        return vec4<f32>((c0 + c1 + c2 + c3) * 0.25, 1.0);
+    }
+    return vec4<f32>(shade_sample(in.uv, dims), 1.0);
 }
 "#;
 

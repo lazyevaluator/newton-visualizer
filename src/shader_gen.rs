@@ -203,7 +203,13 @@ fn c_div(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
 }
 
 fn c_exp(z: vec2<f32>) -> vec2<f32> {
-    let r = exp(clamp(z.x, -80.0, 80.0));
+    if (z.x > 85.0) {
+        return vec2<f32>(1e35, 1e35);
+    }
+    if (z.x < -85.0) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    let r = exp(z.x);
     return vec2<f32>(r * cos(z.y), r * sin(z.y));
 }
 
@@ -226,13 +232,17 @@ fn c_sqrt(z: vec2<f32>) -> vec2<f32> {
 }
 
 fn c_sin(z: vec2<f32>) -> vec2<f32> {
-    let y = clamp(z.y, -80.0, 80.0);
-    return vec2<f32>(sin(z.x) * cosh(y), cos(z.x) * sinh(y));
+    if (abs(z.y) > 85.0) {
+        return vec2<f32>(1e35, 1e35);
+    }
+    return vec2<f32>(sin(z.x) * cosh(z.y), cos(z.x) * sinh(z.y));
 }
 
 fn c_cos(z: vec2<f32>) -> vec2<f32> {
-    let y = clamp(z.y, -80.0, 80.0);
-    return vec2<f32>(cos(z.x) * cosh(y), -sin(z.x) * sinh(y));
+    if (abs(z.y) > 85.0) {
+        return vec2<f32>(1e35, 1e35);
+    }
+    return vec2<f32>(cos(z.x) * cosh(z.y), -sin(z.x) * sinh(z.y));
 }
 
 fn c_tan(z: vec2<f32>) -> vec2<f32> {
@@ -240,13 +250,17 @@ fn c_tan(z: vec2<f32>) -> vec2<f32> {
 }
 
 fn c_sinh(z: vec2<f32>) -> vec2<f32> {
-    let x = clamp(z.x, -80.0, 80.0);
-    return vec2<f32>(sinh(x) * cos(z.y), cosh(x) * sin(z.y));
+    if (abs(z.x) > 85.0) {
+        return vec2<f32>(1e35, 1e35);
+    }
+    return vec2<f32>(sinh(z.x) * cos(z.y), cosh(z.x) * sin(z.y));
 }
 
 fn c_cosh(z: vec2<f32>) -> vec2<f32> {
-    let x = clamp(z.x, -80.0, 80.0);
-    return vec2<f32>(cosh(x) * cos(z.y), sinh(x) * sin(z.y));
+    if (abs(z.x) > 85.0) {
+        return vec2<f32>(1e35, 1e35);
+    }
+    return vec2<f32>(cosh(z.x) * cos(z.y), sinh(z.x) * sin(z.y));
 }
 
 fn c_tanh(z: vec2<f32>) -> vec2<f32> {
