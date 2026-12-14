@@ -21,10 +21,10 @@ pub struct FractalUniforms {
 pub struct LightingUniforms {
     /// (palette_id, shading_mode, _pad0, _pad1)
     pub mode: [u32; 4],
-    /// (glow, height_scale, gloss, shininess)
-    pub surface: [f32; 4],
-    /// (light_azimuth_rad, light_elevation_rad, surface_tex, complex_tex)
-    pub lighting: [f32; 4],
+    /// (glow, hue_shift, vivid, density)
+    pub color_params: [f32; 4],
+    /// (offset, _pad0, _pad1, _pad2)
+    pub extra: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,8 +63,8 @@ const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BLIT_WGSL: &str = r#"
 struct LightingUniforms {
     mode: vec4<u32>,
-    surface: vec4<f32>,
-    lighting: vec4<f32>,
+    color_params: vec4<f32>,
+    extra: vec4<f32>,
 };
 
 struct BlitOut {
@@ -103,173 +103,112 @@ fn cosine_palette(t: f32, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>
     return a + b * cos(6.2831853 * (c * t + d));
 }
 
-fn base_palette_color(root_t: f32, palette_id: u32) -> vec3<f32> {
+fn shift_hue(col: vec3<f32>, angle: f32) -> vec3<f32> {
+    let k = vec3<f32>(0.57735027);
+    let cos_a = cos(angle);
+    return col * cos_a + cross(k, col) * sin(angle) + k * dot(k, col) * (1.0 - cos_a);
+}
+
+fn base_palette_color(t: f32, palette_id: u32) -> vec3<f32> {
     if (palette_id == 0u) {
-        return hsv_to_rgb(root_t, 0.85, 1.0);
+        // Classic HSV
+        return hsv_to_rgb(t, 0.85, 1.0);
     } else if (palette_id == 1u) {
-        return cosine_palette(
-            root_t,
-            vec3<f32>(0.45, 0.58, 0.70),
-            vec3<f32>(0.42, 0.38, 0.30),
-            vec3<f32>(1.0, 1.0, 1.0),
-            vec3<f32>(0.15, 0.35, 0.55)
-        );
+        // Ocean
+        return cosine_palette(t, vec3<f32>(0.45, 0.58, 0.70), vec3<f32>(0.42, 0.38, 0.30), vec3<f32>(1.0), vec3<f32>(0.15, 0.35, 0.55));
     } else if (palette_id == 2u) {
-        return cosine_palette(
-            root_t,
-            vec3<f32>(0.52, 0.44, 0.62),
-            vec3<f32>(0.50, 0.48, 0.42),
-            vec3<f32>(1.0, 1.0, 1.0),
-            vec3<f32>(0.80, 0.10, 0.45)
-        );
+        // Cyberpunk
+        return cosine_palette(t, vec3<f32>(0.52, 0.44, 0.62), vec3<f32>(0.50, 0.48, 0.42), vec3<f32>(1.0), vec3<f32>(0.80, 0.10, 0.45));
     } else if (palette_id == 3u) {
-        return cosine_palette(
-            root_t,
-            vec3<f32>(0.62, 0.40, 0.25),
-            vec3<f32>(0.42, 0.40, 0.28),
-            vec3<f32>(1.0, 1.0, 1.0),
-            vec3<f32>(0.00, 0.12, 0.32)
-        );
+        // Solar Fire
+        return cosine_palette(t, vec3<f32>(0.62, 0.40, 0.25), vec3<f32>(0.42, 0.40, 0.28), vec3<f32>(1.0), vec3<f32>(0.00, 0.12, 0.32));
     } else if (palette_id == 4u) {
-        return hsv_to_rgb(root_t, 0.48, 1.0);
+        // Pastel
+        return hsv_to_rgb(t, 0.48, 1.0);
+    } else if (palette_id == 5u) {
+        // Monochrome
+        let shade = 0.30 + 0.70 * t;
+        return vec3<f32>(shade, shade, shade);
+    } else if (palette_id == 6u) {
+        // Aurora
+        return cosine_palette(t, vec3<f32>(0.35, 0.62, 0.55), vec3<f32>(0.35, 0.35, 0.42), vec3<f32>(1.0), vec3<f32>(0.45, 0.15, 0.65));
+    } else if (palette_id == 7u) {
+        // Inferno
+        return cosine_palette(t, vec3<f32>(0.55, 0.30, 0.32), vec3<f32>(0.48, 0.42, 0.35), vec3<f32>(1.0), vec3<f32>(0.02, 0.22, 0.52));
+    } else if (palette_id == 8u) {
+        // Twilight
+        return cosine_palette(t, vec3<f32>(0.48, 0.40, 0.60), vec3<f32>(0.40, 0.32, 0.35), vec3<f32>(1.0), vec3<f32>(0.72, 0.52, 0.22));
+    } else if (palette_id == 9u) {
+        // Emerald
+        return cosine_palette(t, vec3<f32>(0.25, 0.62, 0.45), vec3<f32>(0.25, 0.36, 0.30), vec3<f32>(1.0), vec3<f32>(0.25, 0.05, 0.35));
+    } else if (palette_id == 10u) {
+        // Synthwave
+        return cosine_palette(t, vec3<f32>(0.58, 0.32, 0.68), vec3<f32>(0.42, 0.38, 0.32), vec3<f32>(1.0), vec3<f32>(0.90, 0.25, 0.10));
+    } else if (palette_id == 11u) {
+        // Copper & Ice
+        return cosine_palette(t, vec3<f32>(0.52, 0.52, 0.56), vec3<f32>(0.42, 0.32, 0.38), vec3<f32>(1.0), vec3<f32>(0.05, 0.30, 0.60));
+    } else if (palette_id == 12u) {
+        // Rainbow Silk
+        return cosine_palette(t, vec3<f32>(0.55, 0.55, 0.55), vec3<f32>(0.45, 0.45, 0.45), vec3<f32>(1.0), vec3<f32>(0.00, 0.33, 0.67));
     }
-    let shade = 0.30 + 0.70 * root_t;
-    return vec3<f32>(shade, shade, shade);
-}
-
-fn hash21(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2<f32>(123.34, 456.21));
-    let d = dot(q, q + 45.32);
-    return fract(d * (q.x + q.y));
-}
-
-fn value_noise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = hash21(i);
-    let b = hash21(i + vec2<f32>(1.0, 0.0));
-    let c = hash21(i + vec2<f32>(0.0, 1.0));
-    let d = hash21(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-fn fbm(p: vec2<f32>) -> f32 {
-    var v = 0.0;
-    var amp = 0.5;
-    var q = p;
-    for (var i = 0; i < 4; i = i + 1) {
-        v = v + amp * value_noise(q);
-        q = q * 2.03 + vec2<f32>(17.1, 31.7);
-        amp = amp * 0.5;
-    }
-    return v;
-}
-
-fn eval_height(uv: vec2<f32>, height_scale: f32, surface_tex: f32, complex_tex: f32) -> f32 {
-    let data = textureSample(tex, samp, uv);
-    let iter_norm = data.y;
-    let orbit_phase = data.w;
-
-    var base_h = 0.0;
-    if (iter_norm >= 0.0) {
-        if (height_scale >= 0.0) {
-            base_h = 1.0 - exp(-2.8 * iter_norm);
-        } else {
-            base_h = exp(-2.8 * iter_norm);
-        }
-    }
-
-    let surf = (fbm(uv * 22.0) - 0.5) * 0.22 * surface_tex;
-    let comp = sin(orbit_phase * 25.1327 + max(iter_norm, 0.0) * 14.0) * 0.08 * complex_tex;
-    return base_h + surf + comp;
+    // Midnight Gold
+    return cosine_palette(t, vec3<f32>(0.45, 0.48, 0.55), vec3<f32>(0.42, 0.36, 0.28), vec3<f32>(1.0), vec3<f32>(0.10, 0.25, 0.62));
 }
 
 @fragment
 fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
     let palette_id = lu.mode.x;
     let shading_mode = lu.mode.y;
-    let glow = lu.surface.x;
-    let height_scale = lu.surface.y;
-    let gloss = lu.surface.z;
-    let shininess = lu.surface.w;
-    let azimuth = lu.lighting.x;
-    let elevation = lu.lighting.y;
-    let surface_tex = lu.lighting.z;
-    let complex_tex = lu.lighting.w;
+    let glow = lu.color_params.x;
+    let hue_shift = lu.color_params.y;
+    let vivid = lu.color_params.z;
+    let density = lu.color_params.w;
+    let offset = lu.extra.x;
 
     let data = textureSample(tex, samp, in.uv);
     let root_t = data.x;
     let iter_norm = data.y;
     let conv_order = data.z;
-    let orbit_phase = data.w;
 
     if (iter_norm < 0.0) {
         return vec4<f32>(0.04, 0.04, 0.06, 1.0);
     }
 
-    let base = base_palette_color(root_t, palette_id);
-    var color = base;
+    let d_iter = iter_norm * density;
+    let color_t = fract(root_t + offset + 0.18 * max(density - 1.0, 0.0) * iter_norm);
+    var base = base_palette_color(color_t, palette_id);
+    if (abs(hue_shift) > 1e-4) {
+        base = clamp(shift_hue(base, hue_shift), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
 
+    var color = base;
     if (shading_mode == 0u) {
         // Smooth exponential shading + luminous filament glow
-        let brightness = exp(-1.55 * iter_norm);
-        let filament = pow(clamp(iter_norm * 2.2, 0.0, 1.0), 1.4) * exp(-2.2 * iter_norm);
+        let brightness = exp(-1.55 * d_iter);
+        let filament = pow(clamp(d_iter * 2.2, 0.0, 1.0), 1.4) * exp(-2.2 * d_iter);
         color = base * (0.20 + 0.85 * brightness) + (base * 0.85 + vec3<f32>(0.25)) * filament * glow * 1.4;
     } else if (shading_mode == 1u) {
-        // Discrete bands
-        let brightness = 1.0 - 0.78 * iter_norm;
-        color = base * clamp(brightness, 0.15, 1.0) + base * glow * 0.22 * (1.0 - iter_norm);
+        // Discrete bands (repeats smoothly with density)
+        let band = 1.0 - 0.78 * fract(d_iter);
+        color = base * clamp(band, 0.15, 1.0) + base * glow * 0.22 * (1.0 - fract(d_iter));
     } else if (shading_mode == 2u) {
         // Basin glow
-        let halo = clamp(pow(iter_norm, 0.58) * 1.45, 0.0, 1.0);
+        let halo = clamp(pow(clamp(d_iter, 0.0, 1.0), 0.58) * 1.45, 0.0, 1.0);
         let tinted_white = mix(base, vec3<f32>(1.0, 0.99, 0.96), 0.55);
         color = mix(base * 0.88, tinted_white * (1.0 + 0.65 * glow), halo * (0.65 + 0.35 * clamp(glow, 0.0, 1.0)));
-    } else if (shading_mode == 3u) {
+    } else {
         // Convergence order: linear (orange-red) vs quadratic (cyan-blue)
         let t_quad = clamp(conv_order - 1.0, 0.0, 1.0);
         let linear_col = vec3<f32>(1.0, 0.32, 0.15);
         let quad_col = vec3<f32>(0.15, 0.78, 1.0);
         let order_col = mix(linear_col, quad_col, t_quad);
-        let brightness = exp(-1.25 * iter_norm);
+        let brightness = exp(-1.25 * d_iter);
         color = mix(order_col, base, 0.22) * (0.28 + 0.72 * brightness);
-    } else {
-        // 3D Frax-style Relief, Glossy Lighting & Complex Texturing
-        let dims = vec2<f32>(textureDimensions(tex, 0));
-        let texel = 1.0 / max(dims, vec2<f32>(1.0, 1.0));
-
-        let h_l = eval_height(in.uv - vec2<f32>(texel.x, 0.0), height_scale, surface_tex, complex_tex);
-        let h_r = eval_height(in.uv + vec2<f32>(texel.x, 0.0), height_scale, surface_tex, complex_tex);
-        let h_u = eval_height(in.uv - vec2<f32>(0.0, texel.y), height_scale, surface_tex, complex_tex);
-        let h_d = eval_height(in.uv + vec2<f32>(0.0, texel.y), height_scale, surface_tex, complex_tex);
-
-        let relief = abs(height_scale) * 16.0;
-        let dx = (h_r - h_l) * relief;
-        let dy = (h_d - h_u) * relief;
-        let n = normalize(vec3<f32>(-dx, -dy, 1.0));
-
-        let cos_el = cos(elevation);
-        let l1 = normalize(vec3<f32>(cos(azimuth) * cos_el, sin(azimuth) * cos_el, sin(elevation)));
-        let v = vec3<f32>(0.0, 0.0, 1.0);
-        let h1 = normalize(l1 + v);
-
-        let l2 = normalize(vec3<f32>(-l1.x, -l1.y, 0.45));
-        let h2 = normalize(l2 + v);
-
-        let diff1 = max(dot(n, l1), 0.0);
-        let diff2 = max(dot(n, l2), 0.0) * 0.24;
-        let spec1 = pow(max(dot(n, h1), 0.0), shininess) * gloss;
-        let spec2 = pow(max(dot(n, h2), 0.0), shininess * 0.6) * gloss * 0.35;
-
-        let tex_tint = 1.0 + (fbm(in.uv * 22.0) - 0.5) * 0.25 * surface_tex
-            + sin(orbit_phase * 25.1327 + iter_norm * 14.0) * 0.14 * complex_tex;
-        let ao = 1.0 - 0.32 * clamp(iter_norm, 0.0, 1.0);
-
-        let lit_base = base * tex_tint * (0.18 * ao + 0.88 * diff1 + diff2);
-        let spec_col1 = vec3<f32>(1.0, 0.98, 0.95) * spec1;
-        let spec_col2 = mix(base, vec3<f32>(0.72, 0.86, 1.0), 0.5) * spec2;
-        color = lit_base + spec_col1 + spec_col2;
     }
+
+    // Vivid (saturation & contrast punch)
+    let luma = dot(color, vec3<f32>(0.299, 0.587, 0.114));
+    color = max(mix(vec3<f32>(luma), color, vivid), vec3<f32>(0.0));
 
     let boosted = color * (1.0 + 0.32 * glow);
     let mapped = boosted / (vec3<f32>(1.0) + 0.22 * boosted);

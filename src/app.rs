@@ -29,6 +29,14 @@ const PALETTE_NAMES: &[&str] = &[
     "Solar Fire",
     "Pastel",
     "Monochrome",
+    "Aurora",
+    "Inferno",
+    "Twilight",
+    "Emerald",
+    "Synthwave",
+    "Copper & Ice",
+    "Rainbow Silk",
+    "Midnight Gold",
 ];
 
 const SHADING_NAMES: &[&str] = &[
@@ -36,7 +44,6 @@ const SHADING_NAMES: &[&str] = &[
     "Classic Bands",
     "Basin Glow",
     "Convergence Order (Quad vs Lin)",
-    "3D Frax Relief",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,13 +70,10 @@ pub struct NewtonFractalApp {
     palette_id: u32,
     shading_mode: u32,
     glow: f32,
-    height_scale: f32,
-    gloss: f32,
-    shininess: f32,
-    light_azimuth_deg: f32,
-    light_elevation_deg: f32,
-    surface_tex: f32,
-    complex_tex: f32,
+    hue_deg: f32,
+    vivid: f32,
+    density: f32,
+    offset: f32,
     precision_mode: PrecisionMode,
 
     // Dynamic resolution
@@ -117,15 +121,12 @@ impl NewtonFractalApp {
             tolerance_exp: -5.0,
             damping: 1.0,
             palette_id: 0,
-            shading_mode: 4,
-            glow: 0.65,
-            height_scale: 1.25,
-            gloss: 0.95,
-            shininess: 48.0,
-            light_azimuth_deg: 45.0,
-            light_elevation_deg: 45.0,
-            surface_tex: 0.25,
-            complex_tex: 0.30,
+            shading_mode: 0,
+            glow: 0.85,
+            hue_deg: 0.0,
+            vivid: 1.0,
+            density: 1.0,
+            offset: 0.0,
             precision_mode: PrecisionMode::Auto,
             interactive_scale: 0.5,
             idle_scale: 1.5,
@@ -283,13 +284,13 @@ impl eframe::App for NewtonFractalApp {
 
                 let lighting_uniforms = LightingUniforms {
                     mode: [self.palette_id, self.shading_mode, 0, 0],
-                    surface: [self.glow, self.height_scale, self.gloss, self.shininess],
-                    lighting: [
-                        self.light_azimuth_deg.to_radians(),
-                        self.light_elevation_deg.to_radians(),
-                        self.surface_tex,
-                        self.complex_tex,
+                    color_params: [
+                        self.glow,
+                        self.hue_deg.to_radians(),
+                        self.vivid,
+                        self.density,
                     ],
+                    extra: [self.offset, 0.0, 0.0, 0.0],
                 };
 
                 let (tile_grid, tiles_per_frame) = if is_interacting {
@@ -478,55 +479,37 @@ impl eframe::App for NewtonFractalApp {
                         }
                     });
 
-                if ui
-                    .add(
-                        egui::Slider::new(&mut self.glow, 0.0..=2.0)
-                            .step_by(0.05)
-                            .text("Glow"),
-                    )
-                    .changed()
-                {
-                    self.mark_interaction();
-                }
-
-                if self.shading_mode == 4 {
-                    ui.separator();
-                    ui.strong("3D Lighting & Textures");
-                    ui.add(
-                        egui::Slider::new(&mut self.height_scale, -3.0..=3.0)
-                            .step_by(0.05)
-                            .text("3D Height"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.gloss, 0.0..=2.0)
-                            .step_by(0.05)
-                            .text("Gloss"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.shininess, 8.0..=128.0)
-                            .step_by(2.0)
-                            .text("Shininess"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.light_azimuth_deg, 0.0..=360.0)
-                            .step_by(5.0)
-                            .text("Light Angle"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.light_elevation_deg, 5.0..=85.0)
-                            .step_by(2.0)
-                            .text("Light Elev"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.surface_tex, 0.0..=1.0)
-                            .step_by(0.05)
-                            .text("Surface Tex"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.complex_tex, 0.0..=1.0)
-                            .step_by(0.05)
-                            .text("Complex Tex"),
-                    );
+                ui.add(
+                    egui::Slider::new(&mut self.glow, 0.0..=2.0)
+                        .step_by(0.05)
+                        .text("Glow"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut self.hue_deg, -180.0..=180.0)
+                        .step_by(2.0)
+                        .text("Hue"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut self.vivid, 0.0..=2.0)
+                        .step_by(0.05)
+                        .text("Vivid"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut self.density, 0.2..=6.0)
+                        .step_by(0.05)
+                        .text("Density"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut self.offset, 0.0..=1.0)
+                        .step_by(0.01)
+                        .text("Offset"),
+                );
+                if ui.small_button("Reset Colors").clicked() {
+                    self.glow = 0.85;
+                    self.hue_deg = 0.0;
+                    self.vivid = 1.0;
+                    self.density = 1.0;
+                    self.offset = 0.0;
                 }
 
                 ui.add_space(4.0);
