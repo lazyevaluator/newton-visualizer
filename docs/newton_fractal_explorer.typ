@@ -26,6 +26,8 @@
 )
 
 #set heading(numbering: "1.1")
+#show link: set text(fill: rgb("#1d4ed8"))
+#show ref: set text(fill: rgb("#1d4ed8"))
 #show heading: it => {
   set text(weight: "bold", fill: rgb("#162033"))
   v(0.55em)
@@ -86,14 +88,62 @@ Rather than computing final RGB colors inside the Newton iteration loop, the ren
 
 Because Pass 2 performs no Newton iterations, adjusting any color, palette, or shading slider updates the screen at $60+$ FPS without re-running Pass 1.
 
-== Dynamic Resolution, Double-Buffering, and Portability
+== Dynamic Resolution, Double-Buffering, and Portability <sec-tiling>
 
 To guarantee smooth $60$ FPS interaction on integrated laptop GPUs (such as the AMD Radeon Vega 8) without triggering operating-system GPU timeouts (Windows TDR resets any single GPU submission exceeding $2 " s"$):
 - *Dynamic resolution:* While panning, zooming, or dragging solver parameters, Pass 1 renders at `Interactive` scale ($0.5 times$ default). $160 " ms"$ after interaction stops, it refines to `Idle Hi-Res` ($1.5 times$ or $2.0 times$ supersampled).
 - *Double-buffered progressive tiling:* High-resolution passes render into a `work_texture` across a $4 times 4$ scissor-rectangle grid (1–2 tiles per frame), while `display_texture` continues showing the last completed frame until all 16 tiles finish—eliminating black flicker frames.
 - *Native + WebAssembly portability:* The exact same Rust and WGSL codebase compiles both to a native Windows executable (with $1080"p"$ / $4"K"$ PNG export) and to WebAssembly (`wasm32-unknown-unknown`) via `trunk` for static hosting on GitHub Pages.
 
-= Newton's Method & Complex Dynamical Particularities
+= Interactive Controls & Options Reference <sec-options>
+
+The interface consists of a full-screen fractal canvas overlaid with a compact top bar, a live cursor-coordinate HUD, and five toggleable translucent panels. Where an option relies on mathematical or rendering concepts developed later in this document, clickable cross-references jump directly to the corresponding section.
+
+== Top Bar & Canvas Interactions
+
+- *Panel Toggles (`f(z) Function`, `Colors & Glow`, `Convergence`, `Resolution`, `Orbit`):* Show or hide each floating translucent control window independently.
+- *`Domain f(z)`:* Switches between Newton's method and direct complex domain coloring of $f(z)$ (@sec-domain-coloring).
+- *Zoom & Navigation:* Left-drag pans the complex plane; scroll wheel, trackpad pinch, `+`/`-` buttons, or double-click zooms toward the cursor; *`Recalibrate (0, 0)`* resets the view to $0 + 0 i$ at default scale.
+- *`Share URL`:* Encodes the active function, camera center/zoom, solver parameters, and coloring settings into a `#...` URL fragment (and updates the browser address bar on WebAssembly) so any view can be bookmarked or shared.
+
+== Function `f(z)` Panel
+
+- *Expression Input & Presets:* Parses arbitrary complex formulas in $z$ and optional parameter $c$, automatically compiling $f$ and $f'$ into GPU shader code (@sec-parsing, @sec-ad).
+- *`c.re`, `c.im` ($[-2, 2]$):* Real and imaginary parts of the interactive complex parameter $c$, enabling real-time morphing of parametric families such as $z^3 - c$.
+
+== Shading & Coloring Panel
+
+- *`Palette`:* Selects among 14 built-in color maps or `Custom` (a 4-swatch user-editable cyclic gradient with a `Random` button) (@sec-palettes).
+- *`Band Strength` ($[0, 1]$):* Blends from pure smooth exponential shading ($0$) to stepped iteration contour rings ($1$) (@sec-potential, @sec-palettes).
+- *`Basin Glow` ($[0, 1]$):* Controls the intensity of the luminous boundary halo along the Julia set (@sec-palettes).
+- *`Conv. Order` ($[0, 1]$):* Overlays an empirical convergence-speed tint distinguishing linear ($p approx 1$, orange-red) from quadratic ($p approx 2$, cyan-blue) convergence (@sec-conv-order).
+- *`Glow` ($[0, 2]$):* Boosts filament highlights prior to soft tone compression (@sec-palettes).
+- *`Hue` ($[-180 degree, 180 degree]$):* Rotates colors uniformly across any palette (@sec-palettes).
+- *`Vivid` ($[0, 2]$):* Scales color saturation around perceptual luminance (@sec-palettes).
+- *`Density` ($[0.1, 25]$):* Scales the iteration gradient frequency and contour-band repetition rate (@sec-palettes).
+- *`Offset` ($[0, 1]$):* Shifts the starting phase along the active palette (@sec-palettes).
+- *`Domain Coloring f(z)`:* Toggles single-evaluation phase/modulus visualization of $f(z)$ (@sec-domain-coloring).
+- *`Highlight finite roots`:* Draws markers at all distinct roots of rational functions $P(z)/Q(z)$ with hover coordinate tooltips (@sec-roots).
+- *`Newton Orbit Path (Hover)` & `Coordinate Axes & Grid`:* Overlays the live iterate trajectory $z_0 -> z_1 -> dots$ with zoom-scaled arrows (@sec-newton-intro) and an adaptive power-of-10 coordinate grid.
+
+== Convergence Panel
+
+- *`Max iterations` ($8$–$512$):* Upper bound on Newton steps per pixel before classifying a point as non-convergent (@sec-stopping).
+- *`Log10 tol` ($-8$ to $-2$):* Base-10 logarithm of the convergence threshold $epsilon$ used in the dual stopping test (@sec-stopping).
+- *`Damping Re` ($[0.1, 2]$) & `Damping Im` ($[-1.5, 1.5]$):* Real and imaginary parts of the complex relaxation factor $a in CC$ in $z_(n+1) = z_n - a f(z_n)/f'(z_n)$ (@sec-newton-intro, @sec-conv-order).
+
+== Resolution & Precision Panel
+
+- *`Interactive` (`0.25x`, `0.5x`, `1.0x`) & `Idle Hi-Res` (`1.0x`, `1.5x`, `2.0x`):* Controls dynamic resolution scaling during motion versus progressive tiled refinement when idle (@sec-tiling).
+- *`Precision` (`Auto`, `f32`, `df64`, `qf96`):* Selects hardware 32-bit floats, 2-limb double-floats, or 3-limb triple-floats for deep zooms up to $2 times 10^(20) times$ (@sec-precision).
+- *`Smooth Edges (4x AA when idle)`:* Enables post-shading 4-sample rotated-grid anti-aliasing (@sec-aa).
+- *`Export 1080p PNG` / `Export 4K PNG` (native only):* Renders an offscreen, UI-free 4× anti-aliased PNG into `exports/`.
+
+== Orbit Inspector Panel
+
+- Displays convergence status, step count, starting point $z_0$, and a scrollable table of iterates $z_k$ and step magnitudes $|Delta z_k|$. Right-click the canvas or press `L` to lock or unlock an orbit (@sec-newton-intro).
+
+= Newton's Method & Complex Dynamical Particularities <sec-newton-intro>
 
 == From Real Root-Finding to Complex Dynamics
 
@@ -109,7 +159,7 @@ To handle poles ($f(z) -> infinity$) and the behavior of $f$ at infinity uniform
 - The *Fatou set* is the open set of starting points $z_0$ whose nearby neighbors behave stably (e.g., all converging to the same root $z^*$). Each connected component of points converging to $z^*$ is part of its *basin of attraction*.
 - The *Julia set* $cal(J)(N_(f,a)) = hat(CC) without "Fatou"(N_(f,a))$ is the closed, typically fractal boundary where arbitrarily small perturbations in $z_0$ send iterates to completely different roots or non-convergent cycles.
 
-== Local Convergence Order: Quadratic vs. Linear
+== Local Convergence Order: Quadratic vs. Linear <sec-conv-order>
 
 Why do some basins converge dramatically faster than others? Suppose $z^* in CC$ is a root of $f$ of *multiplicity* $m >= 1$, meaning $f(z) = (z - z^*)^m g(z)$ where $g$ is holomorphic near $z^*$ and $g(z^*) != 0$.
 
@@ -124,7 +174,7 @@ Thus the derivative of the Newton map at the fixed point $z^*$ is $N'_(f,a)(z^*)
 To visualize this without prior knowledge of $m$, Pass 1 compares the last two squared step sizes $|Delta z_(n-1)|^2$ and $|Delta z_n|^2$ upon convergence. When $|Delta z_(n-1)| < 0.5$ (so $ln |Delta z_(n-1)| < 0$), the relation $|Delta z_n| approx C |Delta z_(n-1)|^p$ yields the empirical convergence-order estimate
 $ p = "clamp"(frac(ln |Delta z_n|^2, ln |Delta z_(n-1)|^2), 1.0, 2.0). $
 
-== Convergence Tests and Complex-Analytic Pathologies
+== Convergence Tests and Complex-Analytic Pathologies <sec-stopping>
 
 A reliable convergence test must guard against two false positives: checking only $|f(z_n)| < epsilon$ triggers prematurely near high-multiplicity roots where $f$ is flat, while checking only $|Delta z_n| < epsilon$ triggers falsely where $|f'(z_n)|$ is huge. Pass 1 therefore requires *both* $|Delta z_n|^2 < epsilon^2$ and $|f(z_n)|^2 < max(100 epsilon^2, 10^(-10))$, and terminates as non-convergent if $|f'(z_n)|^2 < 10^(-26)$ (critical points) or if coordinates overflow.
 
@@ -133,7 +183,7 @@ Three complex-analytic phenomena directly shaped the shader implementation:
 2. *Multi-valued inverses and branch cuts:* Functions such as $ln(z)$, $sqrt(z)$, and $arcsin(z)$ are inherently multi-valued on $CC$ because $e^(z + 2 pi i) = e^z$ and $sin(z + 2 pi) = sin(z)$. To define a single-valued function on the GPU, one chooses a *principal branch*, which introduces a discontinuity curve called a *branch cut* (e.g., $( -infinity, 0 ]$ for $ln z$, and $(-infinity, -1) union (1, infinity)$ for $arcsin z$). Iterates crossing a branch cut experience discontinuous jumps in $f$ and $f'$.
 3. *The $arg(z)$ singularity at $z^* = 0$:* When coloring basins by the angle $arg(z_("final"))$, the origin $z = 0$ is a singular point of polar coordinates. Iterates converging to $0$ from different directions within tolerance $epsilon$ retain tiny $O(epsilon)$ residuals whose angles span $[ -pi, pi ]$, turning the $z^* = 0$ basin (e.g., in $z + z^2$ or $sin z$) into a rainbow pinwheel. Snapping $|z_("final")| < max(10 epsilon, 5 times 10^(-4))$ to $(0, 0)$ before computing `atan2` eliminates this artifact.
 
-== Finite Root Discovery via Aberth–Ehrlich
+== Finite Root Discovery via Aberth–Ehrlich <sec-roots>
 
 For any rational function $f(z) = P(z)/Q(z)$, the *Fundamental Theorem of Algebra* states that every non-constant polynomial $P(z) in CC[z]$ of degree $d >= 1$ has at least one root in $CC$, and by induction factors into $d$ linear factors—so $P$ has at most $d$ distinct roots. By contrast, transcendental functions (`sin`, `exp`, etc.) are not bounded by any degree and are excluded from finite root highlighting.
 
@@ -143,7 +193,7 @@ Because the repulsion term cancels first-order interactions among approaching es
 
 = Color & Shading Theory and GPU Rendering
 
-== Continuous Iteration Potential and Root Indexing
+== Continuous Iteration Potential and Root Indexing <sec-potential>
 
 Coloring a Newton fractal requires encoding two independent pieces of data per pixel: _which_ root $z^*$ attracted $z_0$ (hue), and _how fast_ it arrived (brightness/contours). Using the raw integer iteration count $n$ produces harsh concentric rings at every step boundary. Assuming quadratic convergence near a simple root, $|Delta z_n| approx |Delta z_(n-1)|^2$, taking logarithms yields a smooth fractional interpolation in $[0, 1]$:
 $ n_("smooth") = n + "clamp"(frac(ln epsilon^2 - ln |Delta z_(n-1)|^2, ln |Delta z_n|^2 - ln |Delta z_(n-1)|^2), 0, 1), quad "iter_norm" = frac(n_("smooth"), n_("max")). $
@@ -151,7 +201,7 @@ $ n_("smooth") = n + "clamp"(frac(ln epsilon^2 - ln |Delta z_(n-1)|^2, ln |Delta
 To assign each root a distinct color—even when two roots share the same ray from the origin (such as $z = 1$ and $z = 2$)—the root index combines polar angle and logarithmic radius:
 $ t_("root") = "frac"(frac("atan2"(y^*, x^*), 2 pi) + 0.13 ln(1 + |z^*|)). $
 
-== Palettes, Hue Rotation, and Layerable Shading
+== Palettes, Hue Rotation, and Layerable Shading <sec-palettes>
 
 Pass 2 computes `t_color = frac(t_root + offset + 0.18 max(density - 1, 0) * iter_norm)` and looks up a base RGB color from 15 palettes: cyclic 4-stop smoothstep gradients (`grad4`), trigonometric cosine palettes $a + b cos(2 pi (c t + d))$, HSV, and a user-editable 4-swatch `Custom` palette.
 
@@ -163,13 +213,15 @@ Shading is built from three stackable layers driven by `d_iter = iter_norm * den
 2. *Smooth vs. Contour Bands:* Interpolates between smooth exponential decay $0.20 + 0.85 e^(-1.55 d_("iter"))$ and periodic contour rings $1 - 0.78 "frac"(d_("iter"))$ via `Band Strength`.
 3. *Basin Glow, Saturation, and Tone Mapping:* Adds a boundary halo ($d_("iter")^(0.58)$), scales saturation around Rec. 601 luminance (`Vivid`), boosts luminous filaments (`Glow`), and softly compresses highlights via $c |-> c / (1 + 0.22 c)$ to avoid harsh clipping.
 
+=== Domain Coloring Mode <sec-domain-coloring>
+
 In *Domain Coloring* mode, Pass 1 evaluates $f(z_0)$ once and stores $(arg(f(z_0))/2 pi, log_2 |f(z_0)|, 1 - e^(-0.55 |f(z_0)|))$, letting Pass 2 render phase portraits and $log_2$-modulus contour rings using the same palettes and controls [4].
 
-== Post-Shading $4 times$ RGSS Anti-Aliasing
+== Post-Shading $4 times$ RGSS Anti-Aliasing <sec-aa>
 
 Along chaotic Julia boundaries, adjacent pixels can converge to completely different roots, causing high-frequency salt-and-pepper aliasing. Crucially, one *cannot* linearly filter the G-buffer before coloring: averaging `root_t = 0.0` (red) and `root_t = 0.5` (cyan) would produce `0.25` (green)—a phantom root color. Pass 2 therefore loads exact uninterpolated texels via `textureLoad`, evaluates `shade_data` at 4 rotated-grid subpixel offsets $(plus.minus 0.45, plus.minus 0.15)$ and $(minus.plus 0.15, plus.minus 0.45)$, and averages the 4 final RGB colors. When neighboring subpixel offsets hit the same texel coordinate, conditional branching skips duplicate texture fetches and shading evaluations.
 
-== Emulated Multi-Limb Precision (`df64` and `qf96`)
+== Emulated Multi-Limb Precision (`df64` and `qf96`) <sec-precision>
 
 Hardware `f32` ($24$-bit mantissa, $approx 7$ decimal digits) loses pixel-grid resolution around $5 times 10^3 times$ zoom, and WebGPU/WebGL2 lack native `fp64`. We represent high-precision scalars as unevaluated sums of non-overlapping `f32` limbs using Knuth's error-free `TwoSum` transformation and Veltkamp's $4097 x$ splitting for exact products [7, 8]:
 - *`df64` (2 limbs, $approx 48$-bit mantissa):* Accurate to $approx 10^(11) times$ zoom.
@@ -179,7 +231,7 @@ At each addition $a + b$ in `qf96`, error-free `TwoSum` passes propagate the rou
 
 = Expression Parsing & Automatic Differentiation
 
-== Lexical Analysis and Recursive-Descent Parsing
+== Lexical Analysis and Recursive-Descent Parsing <sec-parsing>
 
 Before any GPU math can run, a user's string (e.g., `2z^3 - sin(exp(z)) + c`) must be converted into a structured *Abstract Syntax Tree (AST)* [9]. This happens in two stages:
 1. *Lexing (Tokenization):* Scans raw characters into a flat stream of typed tokens—numbers (including scientific notation like `1e-4`), identifiers (`z`, `c`, `i`, `pi`, `e`, or function names), operators (`+`, `-`, `*`, `/`, `^`/`**`), and parentheses.
@@ -187,7 +239,7 @@ Before any GPU math can run, a user's string (e.g., `2z^3 - sin(exp(z)) + c`) mu
    $ "Add/Sub" < "Mul/Div/ImplicitMul" < "Unary" < "Pow" < "Primary". $
    `^` is right-associative and binds tighter than unary negation so `-z^2` parses as `-(z^2)`, while `parse_power` delegates exponents to `parse_unary` so `z^-2` works naturally. Implicit multiplication (`2z`, `(z+1)(z-1)`, `z sin(z)`) is inserted whenever a factor can start immediately after another, while checking `is_constant_or_var` ensures `sin(z)` parses as a function call rather than `sin * (z)`.
 
-== Forward-Mode Automatic Differentiation
+== Forward-Mode Automatic Differentiation <sec-ad>
 
 To run Newton's method, the GPU needs both $f(z)$ and $f'(z)$. Three classical approaches exist:
 - *Finite differences* ($(f(z+h)-f(z))/h$): Requires choosing $h$ and suffers from floating-point cancellation near roots or in `df64`/`qf96`.
