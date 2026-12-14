@@ -1,0 +1,416 @@
+use crate::expr::parse_expr;
+use crate::renderer::{FractalPaintCallback, FractalRenderResources, FractalUniforms};
+use crate::shader_gen::generate_wgsl;
+use eframe::egui;
+use eframe::egui_wgpu;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const PRESETS: &[(&str, &str)] = &[
+    ("z³ - 1", "z^3 - 1"),
+    ("z⁵ - 1", "z^5 - 1"),
+    ("z³ - 2z + 2", "z^3 - 2*z + 2"),
+    ("sin(z)", "sin(z)"),
+    ("cos(z) - z", "cos(z) - z"),
+    ("exp(z) - 1", "exp(z) - 1"),
+    ("sin(exp(z)) - 1", "sin(exp(z)) - 1"),
+    ("z⁴ + 0.5sin(z) - 1", "z^4 + 0.5*sin(z) - 1"),
+];
+
+const PALETTE_NAMES: &[&str] = &[
+    "Classic HSV",
+    "Ocean",
+    "Cyberpunk",
+    "Solar Fire",
+    "Pastel",
+    "Monochrome",
+];
+
+const SHADING_NAMES: &[&str] = &["Smooth", "Classic Bands", "Basin Glow"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrecisionMode {
+    Auto,
+    FastF32,
+    DeepDf64,
+}
+
+pub struct NewtonFractalApp {
+    function_input: String,
+    parse_error: Option<String>,
+    wgsl_source: Arc<String>,
+    shader_version: u64,
+
+    // Camera in complex plane
+    center_x: f64,
+    center_y: f64,
+    /// Half-height of the viewport in complex-plane units.
+    half_height: f64,
+
+    // Fractal parameters
+    max_iterations: u32,
+    tolerance_exp: f32,
+    damping: f32,
+    palette_id: u32,
+    shading_mode: u32,
+    precision_mode: PrecisionMode,
+
+    // Dynamic resolution
+    interactive_scale: f32,
+    idle_scale: f32,
+    last_interaction: Instant,
+    hovered_z: Option<(f64, f64)>,
+}
+
+impl NewtonFractalApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        if let Some(wgpu_state) = &cc.wgpu_render_state {
+            let resources =
+                FractalRenderResources::new(&wgpu_state.device, wgpu_state.target_format);
+            wgpu_state
+                .renderer
+                .write()
+                .callback_resources
+                .insert(resources);
+        }
+
+        let default_fn = "z^3 - 1";
+        let expr = parse_expr(default_fn).expect("default function must parse");
+        let wgsl = generate_wgsl(&expr);
+
+        Self {
+            function_input: default_fn.to_owned(),
+            parse_error: None,
+            wgsl_source: Arc::new(wgsl),
+            shader_version: 1,
+            center_x: 0.0,
+            center_y: 0.0,
+            half_height: 2.0,
+            max_iterations: 64,
+            tolerance_exp: -5.0,
+            damping: 1.0,
+            palette_id: 0,
+            shading_mode: 0,
+            precision_mode: PrecisionMode::Auto,
+            interactive_scale: 0.5,
+            idle_scale: 1.5,
+            last_interaction: Instant::now() - Duration::from_secs(1),
+            hovered_z: None,
+        }
+    }
+
+    fn apply_function_input(&mut self) {
+        match parse_expr(&self.function_input) {
+            Ok(expr) => {
+                self.parse_error = None;
+                self.wgsl_source = Arc::new(generate_wgsl(&expr));
+                self.shader_version = self.shader_version.wrapping_add(1);
+                self.mark_interaction();
+            }
+            Err(err) => {
+                self.parse_error = Some(err.to_string());
+            }
+        }
+    }
+
+    fn mark_interaction(&mut self) {
+        self.last_interaction = Instant::now();
+    }
+
+    fn reset_view(&mut self) {
+        self.center_x = 0.0;
+        self.center_y = 0.0;
+        self.half_height = 2.0;
+        self.mark_interaction();
+    }
+
+    fn split_f64(val: f64) -> (f32, f32) {
+        let hi = val as f32;
+        let lo = (val - f64::from(hi)) as f32;
+        (hi, lo)
+    }
+
+    fn use_df64(&self) -> bool {
+        match self.precision_mode {
+            PrecisionMode::Auto => (2.0 / self.half_height) >= 5_000.0,
+            PrecisionMode::FastF32 => false,
+            PrecisionMode::DeepDf64 => true,
+        }
+    }
+
+    fn screen_to_complex(
+        &self,
+        pos: egui::Pos2,
+        rect: egui::Rect,
+    ) -> (f64, f64) {
+        let aspect = (rect.width() / rect.height().max(1.0)) as f64;
+        let nx = ((pos.x - rect.center().x) / (rect.width() * 0.5).max(1.0)) as f64;
+        let ny = ((rect.center().y - pos.y) / (rect.height() * 0.5).max(1.0)) as f64;
+        let zx = self.center_x + nx * aspect * self.half_height;
+        let zy = self.center_y + ny * self.half_height;
+        (zx, zy)
+    }
+}
+
+impl eframe::App for NewtonFractalApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
+        egui::Panel::left("controls")
+            .default_size(290.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.heading("Newton Fractal Explorer");
+                    ui.separator();
+
+                    ui.label("Complex function f(z):");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.function_input)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("e.g. z^3 - 1, sin(exp(z)) - 1"),
+                    );
+                    if resp.changed() {
+                        self.apply_function_input();
+                    }
+                    if let Some(err) = &self.parse_error {
+                        ui.colored_label(egui::Color32::from_rgb(255, 110, 110), err);
+                    } else {
+                        ui.small("Supports z, i, pi, e, + - * / ^, sin, cos, tan, sinh, cosh, tanh, exp, ln, sqrt");
+                    }
+
+                    ui.add_space(6.0);
+                    ui.label("Presets:");
+                    ui.horizontal_wrapped(|ui| {
+                        for &(label, expr_str) in PRESETS {
+                            if ui.small_button(label).clicked() {
+                                self.function_input = expr_str.to_owned();
+                                self.apply_function_input();
+                            }
+                        }
+                    });
+
+                    ui.separator();
+                    ui.label("Color & Shading:");
+                    egui::ComboBox::from_label("Palette")
+                        .selected_text(PALETTE_NAMES[self.palette_id as usize])
+                        .show_ui(ui, |ui| {
+                            for (idx, name) in PALETTE_NAMES.iter().enumerate() {
+                                if ui
+                                    .selectable_value(&mut self.palette_id, idx as u32, *name)
+                                    .changed()
+                                {
+                                    self.mark_interaction();
+                                }
+                            }
+                        });
+
+                    egui::ComboBox::from_label("Shading")
+                        .selected_text(SHADING_NAMES[self.shading_mode as usize])
+                        .show_ui(ui, |ui| {
+                            for (idx, name) in SHADING_NAMES.iter().enumerate() {
+                                if ui
+                                    .selectable_value(&mut self.shading_mode, idx as u32, *name)
+                                    .changed()
+                                {
+                                    self.mark_interaction();
+                                }
+                            }
+                        });
+
+                    ui.separator();
+                    ui.label("Newton Solver:");
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.max_iterations, 8..=512)
+                                .text("Max iterations"),
+                        )
+                        .changed()
+                    {
+                        self.mark_interaction();
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.tolerance_exp, -8.0..=-2.0)
+                                .step_by(0.5)
+                                .text("Log10 tolerance"),
+                        )
+                        .changed()
+                    {
+                        self.mark_interaction();
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.damping, 0.1..=2.0)
+                                .step_by(0.05)
+                                .text("Damping (a)"),
+                        )
+                        .changed()
+                    {
+                        self.mark_interaction();
+                    }
+
+                    ui.separator();
+                    ui.label("Resolution & Precision:");
+                    ui.horizontal(|ui| {
+                        ui.label("Interactive:");
+                        for &(label, scale) in &[("0.25x", 0.25_f32), ("0.5x", 0.5), ("1.0x", 1.0)] {
+                            ui.selectable_value(&mut self.interactive_scale, scale, label);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Idle Hi-Res:");
+                        for &(label, scale) in &[("1.0x", 1.0_f32), ("1.5x", 1.5), ("2.0x", 2.0)] {
+                            if ui
+                                .selectable_value(&mut self.idle_scale, scale, label)
+                                .changed()
+                            {
+                                self.mark_interaction();
+                            }
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Precision:");
+                        ui.selectable_value(&mut self.precision_mode, PrecisionMode::Auto, "Auto");
+                        ui.selectable_value(
+                            &mut self.precision_mode,
+                            PrecisionMode::FastF32,
+                            "f32",
+                        );
+                        ui.selectable_value(
+                            &mut self.precision_mode,
+                            PrecisionMode::DeepDf64,
+                            "df64",
+                        );
+                    });
+
+                    ui.separator();
+                    let zoom = 2.0 / self.half_height;
+                    ui.label(format!("Zoom: {zoom:.3e}x"));
+                    ui.label(format!("Center: {:.6} + {:.6}i", self.center_x, self.center_y));
+                    if let Some((zx, zy)) = self.hovered_z {
+                        ui.label(format!("Cursor: {zx:.6} + {zy:.6}i"));
+                    }
+                    if ui.button("Reset View").clicked() {
+                        self.reset_view();
+                    }
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+
+                // Pan
+                if response.dragged_by(egui::PointerButton::Primary) {
+                    let delta = response.drag_delta();
+                    if delta != egui::Vec2::ZERO && rect.height() > 0.0 {
+                        let units_per_px = (2.0 * self.half_height) / rect.height() as f64;
+                        self.center_x -= delta.x as f64 * units_per_px;
+                        self.center_y += delta.y as f64 * units_per_px;
+                        self.mark_interaction();
+                    }
+                }
+
+                // Double-click zoom in
+                if response.double_clicked() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let (zx, zy) = self.screen_to_complex(pos, rect);
+                        self.center_x = zx;
+                        self.center_y = zy;
+                        self.half_height = (self.half_height * 0.4).max(1e-13);
+                        self.mark_interaction();
+                    }
+                }
+
+                // Cursor tracking & scroll zoom toward cursor
+                self.hovered_z = response
+                    .hover_pos()
+                    .filter(|p| rect.contains(*p))
+                    .map(|p| self.screen_to_complex(p, rect));
+
+                if response.hovered() {
+                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                    if scroll.abs() > 0.0 {
+                        let zoom_factor = (1.0_f64 - scroll as f64 * 0.002).clamp(0.5, 2.0);
+                        if let Some(cursor) = response.hover_pos() {
+                            let (before_x, before_y) = self.screen_to_complex(cursor, rect);
+                            self.half_height = (self.half_height * zoom_factor).clamp(1e-13, 1e6);
+                            let (after_x, after_y) = self.screen_to_complex(cursor, rect);
+                            self.center_x += before_x - after_x;
+                            self.center_y += before_y - after_y;
+                        } else {
+                            self.half_height = (self.half_height * zoom_factor).clamp(1e-13, 1e6);
+                        }
+                        self.mark_interaction();
+                    }
+                }
+
+                // Dynamic resolution: interactive low-res -> idle high-res after 160ms
+                let is_interacting = self.last_interaction.elapsed() < Duration::from_millis(160);
+                if is_interacting {
+                    ctx.request_repaint_after(Duration::from_millis(40));
+                }
+                let res_scale = if is_interacting {
+                    self.interactive_scale
+                } else {
+                    self.idle_scale
+                };
+
+                let ppp = ctx.pixels_per_point();
+                let target_w = ((rect.width() * ppp * res_scale).round() as u32).max(1);
+                let target_h = ((rect.height() * ppp * res_scale).round() as u32).max(1);
+
+                let (cx_hi, cx_lo) = Self::split_f64(self.center_x);
+                let (cy_hi, cy_lo) = Self::split_f64(self.center_y);
+                let (hh_hi, hh_lo) = Self::split_f64(self.half_height);
+                let aspect = rect.width() / rect.height().max(1.0);
+                let use_df64 = self.use_df64();
+
+                let uniforms = FractalUniforms {
+                    center: [cx_hi, cx_lo, cy_hi, cy_lo],
+                    view: [hh_hi, hh_lo, aspect, self.damping],
+                    params_u: [
+                        self.max_iterations,
+                        self.palette_id,
+                        self.shading_mode,
+                        u32::from(use_df64),
+                    ],
+                    params_f: [
+                        10.0_f32.powf(self.tolerance_exp),
+                        target_w as f32,
+                        target_h as f32,
+                        0.0,
+                    ],
+                };
+
+                let callback = egui_wgpu::Callback::new_paint_callback(
+                    rect,
+                    FractalPaintCallback {
+                        uniforms,
+                        target_size: [target_w, target_h],
+                        shader_version: self.shader_version,
+                        wgsl_source: Arc::clone(&self.wgsl_source),
+                    },
+                );
+                ui.painter().add(callback);
+
+                // Subtle status badge in bottom-right corner
+                let badge_text = format!(
+                    "{target_w}x{target_h} | {} | {}",
+                    if is_interacting { "Interactive" } else { "Hi-Res" },
+                    if use_df64 { "df64" } else { "f32" }
+                );
+                let badge_pos = rect.right_bottom() - egui::vec2(12.0, 12.0);
+                ui.painter().text(
+                    badge_pos,
+                    egui::Align2::RIGHT_BOTTOM,
+                    badge_text,
+                    egui::FontId::monospace(11.0),
+                    egui::Color32::from_rgba_unmultiplied(235, 240, 250, 190),
+                );
+            });
+    }
+}
