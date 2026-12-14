@@ -1,4 +1,5 @@
 use crate::camera::Camera2D;
+use crate::export::export_fractal_png;
 use crate::expr::{parse_expr, Expr};
 use crate::orbit::compute_newton_orbit;
 use crate::renderer::{
@@ -7,7 +8,7 @@ use crate::renderer::{
 use crate::roots::find_finite_roots;
 use crate::shader_gen::generate_wgsl;
 use eframe::egui;
-use eframe::egui_wgpu;
+use eframe::egui_wgpu::{self, wgpu};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -94,12 +95,18 @@ pub struct NewtonFractalApp {
     show_colors: bool,
     show_convergence: bool,
     show_resolution: bool,
+
+    wgpu_device: Option<wgpu::Device>,
+    wgpu_queue: Option<wgpu::Queue>,
+    export_status: Option<String>,
 }
 
 impl NewtonFractalApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::light());
 
+        let mut wgpu_device = None;
+        let mut wgpu_queue = None;
         if let Some(wgpu_state) = &cc.wgpu_render_state {
             let resources =
                 FractalRenderResources::new(&wgpu_state.device, wgpu_state.target_format);
@@ -108,6 +115,8 @@ impl NewtonFractalApp {
                 .write()
                 .callback_resources
                 .insert(resources);
+            wgpu_device = Some(wgpu_state.device.clone());
+            wgpu_queue = Some(wgpu_state.queue.clone());
         }
 
         let default_fn = "z^3 - 1";
@@ -153,6 +162,9 @@ impl NewtonFractalApp {
             show_colors: false,
             show_convergence: false,
             show_resolution: false,
+            wgpu_device,
+            wgpu_queue,
+            export_status: None,
         }
     }
 
@@ -180,6 +192,74 @@ impl NewtonFractalApp {
     fn recalibrate_origin(&mut self) {
         self.camera.reset_to_origin();
         self.mark_interaction();
+    }
+
+    fn run_export(&mut self, width: u32, height: u32) {
+        let (Some(device), Some(queue)) = (&self.wgpu_device, &self.wgpu_queue) else {
+            self.export_status = Some("wgpu device unavailable".to_owned());
+            return;
+        };
+
+        let (cx_hi, cx_lo) = Self::split_f64(self.camera.center_x);
+        let (cy_hi, cy_lo) = Self::split_f64(self.camera.center_y);
+        let (hh_hi, hh_lo) = Self::split_f64(self.camera.half_height);
+        let use_df64 = self.use_df64();
+
+        let fractal_uniforms = FractalUniforms {
+            center: [cx_hi, cx_lo, cy_hi, cy_lo],
+            view: [hh_hi, hh_lo, width as f32 / height as f32, self.damping_re],
+            params_u: [
+                self.max_iterations,
+                0,
+                u32::from(self.domain_coloring),
+                u32::from(use_df64),
+            ],
+            params_f: [
+                10.0_f32.powf(self.tolerance_exp),
+                width as f32,
+                height as f32,
+                0.0,
+            ],
+            extra_c: [self.param_c_re, self.param_c_im, self.damping_im, 0.0],
+        };
+
+        let lighting_uniforms = LightingUniforms {
+            mode: [
+                self.palette_id,
+                u32::from(self.aa_enabled),
+                u32::from(self.domain_coloring),
+                0,
+            ],
+            color_params: [
+                self.glow,
+                self.hue_deg.to_radians(),
+                self.vivid,
+                self.density,
+            ],
+            extra: [
+                self.offset,
+                self.band_strength,
+                self.basin_glow,
+                self.conv_order_mix,
+            ],
+        };
+
+        match export_fractal_png(
+            device,
+            queue,
+            &self.wgsl_source,
+            fractal_uniforms,
+            lighting_uniforms,
+            width,
+            height,
+        ) {
+            Ok(path) => {
+                self.export_status = Some(format!("Saved: {}", path.display()));
+            }
+            Err(err) => {
+                self.export_status = Some(format!("Export failed: {err}"));
+            }
+        }
     }
 
     fn split_f64(val: f64) -> (f32, f32) {
@@ -843,6 +923,18 @@ impl eframe::App for NewtonFractalApp {
                 ui.add_space(4.0);
                 if ui.button("Recalibrate to (0, 0)").clicked() {
                     self.recalibrate_origin();
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Export 1080p PNG").clicked() {
+                        self.run_export(1920, 1080);
+                    }
+                    if ui.button("Export 4K PNG").clicked() {
+                        self.run_export(3840, 2160);
+                    }
+                });
+                if let Some(status) = &self.export_status {
+                    ui.small(status);
                 }
             });
         self.show_resolution = show_resolution;

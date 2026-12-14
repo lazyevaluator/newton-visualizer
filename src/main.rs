@@ -1,5 +1,6 @@
 mod app;
 mod camera;
+mod export;
 mod expr;
 mod orbit;
 mod renderer;

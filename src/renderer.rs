@@ -60,9 +60,9 @@ pub struct FractalRenderResources {
     next_tile: u32,
 }
 
-const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-const BLIT_WGSL: &str = r#"
+pub(crate) const BLIT_WGSL: &str = r#"
 struct LightingUniforms {
     mode: vec4<u32>,
     color_params: vec4<f32>,
