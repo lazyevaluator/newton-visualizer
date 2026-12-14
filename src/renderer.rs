@@ -29,6 +29,8 @@ pub struct LightingUniforms {
     pub color_params: [f32; 4],
     /// (offset, band_strength, basin_glow, conv_order_mix)
     pub extra: [f32; 4],
+    /// 4 custom RGB stops (w unused) for palette_id == 14
+    pub custom_colors: [[f32; 4]; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,6 +71,10 @@ struct LightingUniforms {
     mode: vec4<u32>,
     color_params: vec4<f32>,
     extra: vec4<f32>,
+    custom0: vec4<f32>,
+    custom1: vec4<f32>,
+    custom2: vec4<f32>,
+    custom3: vec4<f32>,
 };
 
 struct BlitOut {
@@ -209,15 +215,18 @@ fn base_palette_color(t: f32, palette_id: u32) -> vec3<f32> {
     } else if (palette_id == 12u) {
         // Rainbow Silk (cosine loop)
         return cosine_palette(t, vec3<f32>(0.55, 0.55, 0.55), vec3<f32>(0.45, 0.45, 0.45), vec3<f32>(1.0), vec3<f32>(0.00, 0.33, 0.67));
+    } else if (palette_id == 13u) {
+        // Midnight Gold (midnight blue -> royal blue -> warm amber -> champagne)
+        return grad4(
+            t,
+            vec3<f32>(0.07, 0.11, 0.30),
+            vec3<f32>(0.14, 0.30, 0.72),
+            vec3<f32>(0.88, 0.65, 0.22),
+            vec3<f32>(0.98, 0.90, 0.62)
+        );
     }
-    // Midnight Gold (midnight blue -> royal blue -> warm amber -> champagne)
-    return grad4(
-        t,
-        vec3<f32>(0.07, 0.11, 0.30),
-        vec3<f32>(0.14, 0.30, 0.72),
-        vec3<f32>(0.88, 0.65, 0.22),
-        vec3<f32>(0.98, 0.90, 0.62)
-    );
+    // Custom 4-stop palette
+    return grad4(t, lu.custom0.xyz, lu.custom1.xyz, lu.custom2.xyz, lu.custom3.xyz);
 }
 
 fn shade_sample(uv: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
@@ -723,6 +732,6 @@ mod tests {
     #[test]
     fn uniforms_match_wgsl_layout() {
         assert_eq!(std::mem::size_of::<FractalUniforms>(), 96);
-        assert_eq!(std::mem::size_of::<LightingUniforms>(), 48);
+        assert_eq!(std::mem::size_of::<LightingUniforms>(), 112);
     }
 }

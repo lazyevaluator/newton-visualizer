@@ -41,6 +41,7 @@ const PALETTE_NAMES: &[&str] = &[
     "Copper & Ice",
     "Rainbow Silk",
     "Midnight Gold",
+    "Custom",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,6 +75,8 @@ pub struct NewtonFractalApp {
     param_c_re: f32,
     param_c_im: f32,
     palette_id: u32,
+    custom_colors: [[f32; 3]; 4],
+    rng_state: u64,
     domain_coloring: bool,
     band_strength: f32,
     basin_glow: f32,
@@ -147,6 +150,13 @@ impl NewtonFractalApp {
             param_c_re: 1.0,
             param_c_im: 0.0,
             palette_id: 0,
+            custom_colors: [
+                [0.12, 0.14, 0.48],
+                [0.95, 0.28, 0.45],
+                [0.98, 0.78, 0.22],
+                [0.12, 0.85, 0.80],
+            ],
+            rng_state: 0x5EED_CAFE_1234_5678,
             domain_coloring: false,
             band_strength: 0.0,
             basin_glow: 0.0,
@@ -248,6 +258,7 @@ impl NewtonFractalApp {
                 self.basin_glow,
                 self.conv_order_mix,
             ],
+            custom_colors: self.custom_colors_rgba(),
         };
 
         match export_fractal_png(
@@ -264,6 +275,24 @@ impl NewtonFractalApp {
             }
             Err(err) => {
                 self.export_status = Some(format!("Export failed: {err}"));
+            }
+        }
+    }
+
+    fn custom_colors_rgba(&self) -> [[f32; 4]; 4] {
+        self.custom_colors
+            .map(|[r, g, b]| [r, g, b, 1.0])
+    }
+
+    fn randomize_custom_colors(&mut self) {
+        for slot in &mut self.custom_colors {
+            for ch in slot.iter_mut() {
+                self.rng_state = self
+                    .rng_state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let v = ((self.rng_state >> 33) as f32) / (u32::MAX as f32 * 0.5);
+                *ch = v.clamp(0.05, 0.98);
             }
         }
     }
@@ -527,6 +556,7 @@ impl eframe::App for NewtonFractalApp {
                         self.basin_glow,
                         self.conv_order_mix,
                     ],
+                    custom_colors: self.custom_colors_rgba(),
                 };
 
                 let (tile_grid, tiles_per_frame) = if is_interacting {
@@ -819,6 +849,17 @@ impl eframe::App for NewtonFractalApp {
                             ui.selectable_value(&mut self.palette_id, idx as u32, *name);
                         }
                     });
+
+                if self.palette_id == 14 {
+                    ui.horizontal(|ui| {
+                        for c in &mut self.custom_colors {
+                            ui.color_edit_button_rgb(c);
+                        }
+                        if ui.small_button("Random").clicked() {
+                            self.randomize_custom_colors();
+                        }
+                    });
+                }
 
                 ui.add_space(4.0);
                 ui.strong("Shading Layers");
