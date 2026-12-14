@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Newton Fractal Explorer</title>
+  <link data-trunk rel="rust" data-wasm-opt="z" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0d1018;
+      color: #e6ebf5;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    #fractal_canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+    }
+    #loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      font-size: 14px;
+      opacity: 0.75;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="fractal_canvas"></canvas>
+  <div id="loading">Loading Newton Fractal Explorer (WebAssembly)...</div>
+  <script>
+    const obs = new MutationObserver(() => {
+      const c = document.getElementById("fractal_canvas");
+      if (c && c.width > 0) {
+        const el = document.getElementById("loading");
+        if (el) el.remove();
+        obs.disconnect();
+      }
+    });
+    obs.observe(document.body, { attributes: true, subtree: true });
+  </script>
+</body>
+</html>

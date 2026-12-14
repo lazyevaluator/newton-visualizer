@@ -1,4 +1,5 @@
 use crate::camera::{split_dd_to_3xf32, Camera2D};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::export::export_fractal_png;
 use crate::expr::{parse_expr, Expr};
 use crate::orbit::{compute_newton_orbit, OrbitResult};
@@ -8,10 +9,12 @@ use crate::renderer::{
 use crate::roots::find_finite_roots;
 use crate::shader_gen::generate_wgsl;
 use eframe::egui;
-use eframe::egui_wgpu::{self, wgpu};
+use eframe::egui_wgpu;
+#[cfg(not(target_arch = "wasm32"))]
+use eframe::egui_wgpu::wgpu;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const PRESETS: &[(&str, &str)] = &[
     ("z³ - 1", "z^3 - 1"),
@@ -105,7 +108,8 @@ pub struct NewtonFractalApp {
     interactive_scale: f32,
     idle_scale: f32,
     aa_enabled: bool,
-    last_interaction: Instant,
+    last_interaction_secs: f64,
+    current_time_secs: f64,
     hovered_z: Option<(f64, f64)>,
     has_more_tiles: Arc<AtomicBool>,
 
@@ -115,8 +119,11 @@ pub struct NewtonFractalApp {
     show_convergence: bool,
     show_resolution: bool,
 
+    #[cfg(not(target_arch = "wasm32"))]
     wgpu_device: Option<wgpu::Device>,
+    #[cfg(not(target_arch = "wasm32"))]
     wgpu_queue: Option<wgpu::Queue>,
+    #[cfg(not(target_arch = "wasm32"))]
     export_status: Option<String>,
 }
 
@@ -124,7 +131,9 @@ impl NewtonFractalApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::light());
 
+        #[cfg(not(target_arch = "wasm32"))]
         let mut wgpu_device = None;
+        #[cfg(not(target_arch = "wasm32"))]
         let mut wgpu_queue = None;
         if let Some(wgpu_state) = &cc.wgpu_render_state {
             let resources =
@@ -134,8 +143,11 @@ impl NewtonFractalApp {
                 .write()
                 .callback_resources
                 .insert(resources);
-            wgpu_device = Some(wgpu_state.device.clone());
-            wgpu_queue = Some(wgpu_state.queue.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                wgpu_device = Some(wgpu_state.device.clone());
+                wgpu_queue = Some(wgpu_state.queue.clone());
+            }
         }
 
         let default_fn = "z^3 - 1";
@@ -184,15 +196,19 @@ impl NewtonFractalApp {
             interactive_scale: 0.5,
             idle_scale: 1.5,
             aa_enabled: true,
-            last_interaction: Instant::now() - Duration::from_secs(1),
+            last_interaction_secs: -1.0,
+            current_time_secs: 0.0,
             hovered_z: None,
             has_more_tiles: Arc::new(AtomicBool::new(false)),
             show_function: true,
             show_colors: false,
             show_convergence: false,
             show_resolution: false,
+            #[cfg(not(target_arch = "wasm32"))]
             wgpu_device,
+            #[cfg(not(target_arch = "wasm32"))]
             wgpu_queue,
+            #[cfg(not(target_arch = "wasm32"))]
             export_status: None,
         }
     }
@@ -215,7 +231,7 @@ impl NewtonFractalApp {
     }
 
     fn mark_interaction(&mut self) {
-        self.last_interaction = Instant::now();
+        self.last_interaction_secs = self.current_time_secs;
     }
 
     fn recalibrate_origin(&mut self) {
@@ -223,6 +239,7 @@ impl NewtonFractalApp {
         self.mark_interaction();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn run_export(&mut self, width: u32, height: u32) {
         let (Some(device), Some(queue)) = (&self.wgpu_device, &self.wgpu_queue) else {
             self.export_status = Some("wgpu device unavailable".to_owned());
@@ -467,6 +484,7 @@ impl NewtonFractalApp {
 impl eframe::App for NewtonFractalApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.current_time_secs = ctx.input(|i| i.time);
 
         let mut active_orbit: Option<((f64, f64), OrbitResult)> = None;
 
@@ -510,7 +528,8 @@ impl eframe::App for NewtonFractalApp {
                     }
                 }
 
-                let is_interacting = self.last_interaction.elapsed() < Duration::from_millis(160);
+                let is_interacting =
+                    (self.current_time_secs - self.last_interaction_secs) < 0.16;
                 if is_interacting {
                     ctx.request_repaint_after(Duration::from_millis(40));
                 }
@@ -1068,17 +1087,20 @@ impl eframe::App for NewtonFractalApp {
                 if ui.button("Recalibrate to (0, 0)").clicked() {
                     self.recalibrate_origin();
                 }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Export 1080p PNG").clicked() {
-                        self.run_export(1920, 1080);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Export 1080p PNG").clicked() {
+                            self.run_export(1920, 1080);
+                        }
+                        if ui.button("Export 4K PNG").clicked() {
+                            self.run_export(3840, 2160);
+                        }
+                    });
+                    if let Some(status) = &self.export_status {
+                        ui.small(status);
                     }
-                    if ui.button("Export 4K PNG").clicked() {
-                        self.run_export(3840, 2160);
-                    }
-                });
-                if let Some(status) = &self.export_status {
-                    ui.small(status);
                 }
             });
         self.show_resolution = show_resolution;

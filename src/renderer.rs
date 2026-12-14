@@ -57,7 +57,6 @@ pub struct FractalRenderResources {
     blit_pipeline: wgpu::RenderPipeline,
     blit_bind_group_layout: wgpu::BindGroupLayout,
     blit_bind_group: Option<wgpu::BindGroup>,
-    blit_sampler: wgpu::Sampler,
 
     last_shader_version: u64,
     last_render_key: Option<RenderKey>,
@@ -99,8 +98,6 @@ fn vs_blit(@builtin(vertex_index) idx: u32) -> BlitOut {
 @group(0) @binding(0)
 var tex: texture_2d<f32>;
 @group(0) @binding(1)
-var samp: sampler;
-@group(0) @binding(2)
 var<uniform> lu: LightingUniforms;
 
 fn hsv_to_rgb(h: f32, s: f32, v: f32) -> vec3<f32> {
@@ -406,7 +403,7 @@ impl FractalRenderResources {
                         binding: 0,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
                             view_dimension: wgpu::TextureViewDimension::D2,
                             multisampled: false,
                         },
@@ -414,12 +411,6 @@ impl FractalRenderResources {
                     },
                     wgpu::BindGroupLayoutEntry {
                         binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
@@ -463,14 +454,6 @@ impl FractalRenderResources {
             cache: None,
         });
 
-        let blit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("fractal_blit_sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-
         Self {
             uniform_buffer,
             lighting_buffer,
@@ -485,7 +468,6 @@ impl FractalRenderResources {
             blit_pipeline,
             blit_bind_group_layout,
             blit_bind_group: None,
-            blit_sampler,
             last_shader_version: 0,
             last_render_key: None,
             next_tile: 0,
@@ -608,10 +590,6 @@ impl FractalRenderResources {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
                     resource: self.lighting_buffer.as_entire_binding(),
                 },
             ],

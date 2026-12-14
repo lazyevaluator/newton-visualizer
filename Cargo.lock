@@ -1897,6 +1897,9 @@ dependencies = [
  "bytemuck",
  "eframe",
  "png",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
