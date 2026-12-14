@@ -1,6 +1,7 @@
 mod app;
 mod camera;
 mod expr;
+mod orbit;
 mod renderer;
 mod roots;
 mod shader_gen;

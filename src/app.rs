@@ -1,5 +1,6 @@
 use crate::camera::Camera2D;
-use crate::expr::parse_expr;
+use crate::expr::{parse_expr, Expr};
+use crate::orbit::compute_newton_orbit;
 use crate::renderer::{
     FractalPaintCallback, FractalRenderResources, FractalUniforms, LightingUniforms,
 };
@@ -50,11 +51,14 @@ enum PrecisionMode {
 
 pub struct NewtonFractalApp {
     function_input: String,
+    parsed_expr: Expr,
     parse_error: Option<String>,
     wgsl_source: Arc<String>,
     shader_version: u64,
     finite_roots: Option<Vec<(f64, f64)>>,
     show_roots: bool,
+    show_orbit: bool,
+    show_grid: bool,
 
     camera: Camera2D,
 
@@ -113,11 +117,14 @@ impl NewtonFractalApp {
 
         Self {
             function_input: default_fn.to_owned(),
+            parsed_expr: expr,
             parse_error: None,
             wgsl_source: Arc::new(wgsl),
             shader_version: 1,
             finite_roots,
             show_roots: true,
+            show_orbit: false,
+            show_grid: false,
             camera: Camera2D::default(),
             max_iterations: 64,
             tolerance_exp: -5.0,
@@ -157,6 +164,7 @@ impl NewtonFractalApp {
                 self.shader_version = self.shader_version.wrapping_add(1);
                 self.finite_roots =
                     find_finite_roots(&expr, (self.param_c_re as f64, self.param_c_im as f64));
+                self.parsed_expr = expr;
                 self.mark_interaction();
             }
             Err(err) => {
@@ -208,6 +216,114 @@ impl NewtonFractalApp {
             ))
             .corner_radius(10.0)
             .inner_margin(egui::Margin::symmetric(10, 6))
+    }
+
+    fn draw_orbit_path(
+        painter: &egui::Painter,
+        orbit: &[(f64, f64)],
+        camera: &Camera2D,
+        rect: egui::Rect,
+    ) {
+        if orbit.len() < 2 {
+            return;
+        }
+        let line_color = egui::Color32::from_rgba_unmultiplied(255, 255, 255, 225);
+        let stroke = egui::Stroke::new(1.2, line_color);
+        let clip = rect.expand(2000.0);
+
+        for pair in orbit.windows(2) {
+            let p0 = camera.complex_to_screen(pair[0].0, pair[0].1, rect);
+            let p1 = camera.complex_to_screen(pair[1].0, pair[1].1, rect);
+            if !clip.contains(p0) && !clip.contains(p1) {
+                continue;
+            }
+            let delta = p1 - p0;
+            let len = delta.length();
+            if len < 1.0 {
+                continue;
+            }
+            painter.line_segment([p0, p1], stroke);
+
+            // Tiny white arrowhead scaled proportionally with segment/zoom
+            let head_len = (len * 0.22).clamp(2.5, 6.0);
+            let dir = delta / len;
+            let perp = egui::vec2(-dir.y, dir.x);
+            let w1 = p1 - dir * head_len + perp * (head_len * 0.45);
+            let w2 = p1 - dir * head_len - perp * (head_len * 0.45);
+            painter.line_segment([p1, w1], stroke);
+            painter.line_segment([p1, w2], stroke);
+        }
+
+        for (idx, &(zx, zy)) in orbit.iter().enumerate() {
+            let p = camera.complex_to_screen(zx, zy, rect);
+            if rect.expand(8.0).contains(p) {
+                let r = if idx == 0 { 3.0 } else { 2.0 };
+                painter.circle_filled(p, r, egui::Color32::WHITE);
+            }
+        }
+    }
+
+    fn draw_grid(painter: &egui::Painter, camera: &Camera2D, rect: egui::Rect) {
+        let raw_step = (camera.half_height * 0.45).max(1e-12);
+        let pow10 = 10.0_f64.powf(raw_step.log10().floor());
+        let ratio = raw_step / pow10;
+        let step = if ratio < 2.0 {
+            pow10
+        } else if ratio < 5.0 {
+            2.0 * pow10
+        } else {
+            5.0 * pow10
+        };
+
+        let (min_x, min_y) = camera.screen_to_complex(rect.left_bottom(), rect);
+        let (max_x, max_y) = camera.screen_to_complex(rect.right_top(), rect);
+
+        let grid_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+        let axis_stroke = egui::Stroke::new(1.3, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 95));
+        let label_color = egui::Color32::from_rgba_unmultiplied(245, 248, 255, 175);
+        let font = egui::FontId::monospace(10.0);
+
+        let start_kx = (min_x / step).floor() as i64;
+        let end_kx = (max_x / step).ceil() as i64;
+        for kx in start_kx..=end_kx {
+            let x = kx as f64 * step;
+            let p = camera.complex_to_screen(x, camera.center_y, rect);
+            let stroke = if kx == 0 { axis_stroke } else { grid_stroke };
+            painter.line_segment(
+                [egui::pos2(p.x, rect.top()), egui::pos2(p.x, rect.bottom())],
+                stroke,
+            );
+            if kx != 0 {
+                painter.text(
+                    egui::pos2(p.x + 3.0, rect.top() + 44.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{x:.3}"),
+                    font.clone(),
+                    label_color,
+                );
+            }
+        }
+
+        let start_ky = (min_y / step).floor() as i64;
+        let end_ky = (max_y / step).ceil() as i64;
+        for ky in start_ky..=end_ky {
+            let y = ky as f64 * step;
+            let p = camera.complex_to_screen(camera.center_x, y, rect);
+            let stroke = if ky == 0 { axis_stroke } else { grid_stroke };
+            painter.line_segment(
+                [egui::pos2(rect.left(), p.y), egui::pos2(rect.right(), p.y)],
+                stroke,
+            );
+            if ky != 0 {
+                painter.text(
+                    egui::pos2(rect.left() + 8.0, p.y - 2.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("{y:.3}i"),
+                    font.clone(),
+                    label_color,
+                );
+            }
+        }
     }
 }
 
@@ -341,19 +457,76 @@ impl eframe::App for NewtonFractalApp {
                 );
                 ui.painter().add(callback);
 
+                let overlay_painter = ui.painter().with_clip_rect(rect);
+
+                if self.show_grid {
+                    Self::draw_grid(&overlay_painter, &self.camera, rect);
+                }
+
+                if self.show_orbit && !self.domain_coloring {
+                    if let Some((zx, zy)) = self.hovered_z {
+                        let tol = 10.0_f64.powf(self.tolerance_exp as f64);
+                        let orbit = compute_newton_orbit(
+                            &self.parsed_expr,
+                            (zx, zy),
+                            (self.param_c_re as f64, self.param_c_im as f64),
+                            (self.damping_re as f64, self.damping_im as f64),
+                            self.max_iterations,
+                            tol,
+                        );
+                        Self::draw_orbit_path(&overlay_painter, &orbit, &self.camera, rect);
+                    }
+                }
+
                 if self.show_roots {
                     if let Some(roots) = &self.finite_roots {
-                        let root_painter = ui.painter().with_clip_rect(rect);
+                        let hover_pos = response.hover_pos().filter(|p| rect.contains(*p));
+                        let mut hovered_root: Option<((f64, f64), egui::Pos2)> = None;
                         for &(rx, ry) in roots {
                             let pos = self.camera.complex_to_screen(rx, ry, rect);
                             if rect.expand(8.0).contains(pos) {
-                                root_painter.circle_filled(
+                                overlay_painter.circle_filled(
                                     pos,
                                     5.0,
                                     egui::Color32::from_rgba_unmultiplied(15, 18, 25, 220),
                                 );
-                                root_painter.circle_filled(pos, 3.0, egui::Color32::WHITE);
+                                overlay_painter.circle_filled(pos, 3.0, egui::Color32::WHITE);
+                                if let Some(hp) = hover_pos {
+                                    if hp.distance(pos) <= 12.0 {
+                                        hovered_root = Some(((rx, ry), pos));
+                                    }
+                                }
                             }
+                        }
+                        if let Some(((rx, ry), pos)) = hovered_root {
+                            overlay_painter.circle_stroke(
+                                pos,
+                                8.0,
+                                egui::Stroke::new(1.5, egui::Color32::WHITE),
+                            );
+                            let label = format!("Root: {}", self.camera.format_complex(rx, ry));
+                            let galley = ui.fonts_mut(|f| {
+                                f.layout_no_wrap(
+                                    label,
+                                    egui::FontId::monospace(11.5),
+                                    egui::Color32::from_rgb(20, 24, 34),
+                                )
+                            });
+                            let tip_pos = pos + egui::vec2(12.0, -24.0);
+                            let tip_rect = egui::Rect::from_min_size(
+                                tip_pos,
+                                galley.size() + egui::vec2(12.0, 8.0),
+                            );
+                            overlay_painter.rect_filled(
+                                tip_rect,
+                                6.0,
+                                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 230),
+                            );
+                            overlay_painter.galley(
+                                tip_pos + egui::vec2(6.0, 4.0),
+                                galley,
+                                egui::Color32::from_rgb(20, 24, 34),
+                            );
                         }
                     }
                 }
@@ -573,6 +746,8 @@ impl eframe::App for NewtonFractalApp {
                     self.mark_interaction();
                 }
                 ui.checkbox(&mut self.show_roots, "Highlight finite roots");
+                ui.checkbox(&mut self.show_orbit, "Newton Orbit Path (Hover)");
+                ui.checkbox(&mut self.show_grid, "Coordinate Axes & Grid");
                 match &self.finite_roots {
                     Some(roots) => {
                         ui.small(format!("Detected {} distinct root(s)", roots.len()));
